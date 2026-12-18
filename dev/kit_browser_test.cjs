@@ -20,7 +20,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto('file://' + devHtml);
   await page.waitForFunction(() => window.FeedbackKit && window.FeltSiege && window.FeltSiege.getWorld() && document.getElementById('fk-btn'));
-  check('Kit button shown with its label', await page.locator('[aria-label="Tell Claude about this screen"]').isVisible());
+  check('Kit button shown with its label', await page.locator('[aria-label="Report something about this screen"]').isVisible());
 
   // Play: fire one shot, let it fly briefly.
   await page.click('#launch-btn');

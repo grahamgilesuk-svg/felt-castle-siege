@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reading list (Feedback Kit test app)</title>
+<meta name="claude:search" content="A small made-up reading list used to test the Feedback Kit in an ordinary app that is not a game. You add books and tick them off; a pink button lets you report a problem with a picture of the screen.">
+<style>
+  :root{color-scheme:light;--bg:#f4f1ea;--ink:#1f2328;--line:#d6d0c4;--accent:#2f5d8a}
+  *{box-sizing:border-box;min-width:0}
+  body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Georgia,serif}
+  main{max-width:640px;margin:0 auto;padding:20px 16px 120px}
+  h1{font-size:32px;line-height:1.1;margin:8px 0 4px}
+  .sub{margin:0 0 18px;color:#555;font-size:15px}
+  ul{list-style:none;padding:0;margin:0;border-top:1px solid var(--line)}
+  li{display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line)}
+  li.done span{text-decoration:line-through;color:#777}
+  input[type=checkbox]{width:24px;height:24px}
+  form{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+  input[type=text]{flex:1 1 220px;font:16px Georgia,serif;padding:10px;border:1px solid var(--line);border-radius:8px}
+  button{min-height:44px;padding:0 16px;font:16px Georgia,serif;border-radius:8px;border:0;background:var(--accent);color:#fff}
+  .empty{color:#666;padding:12px 4px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Reading list</h1>
+  <p class="sub">A made-up list for testing the Feedback Kit in an ordinary app.</p>
+  <ul id="list"></ul>
+  <form id="add"><input id="title" type="text" placeholder="Add a book" aria-label="Book title"><button type="submit">Add</button></form>
+</main>
+<script>
+{
+  const books = [{ t: 'The Wind in the Willows', d: true }, { t: 'Treasure Island', d: false }, { t: 'A Christmas Carol', d: false }];
+  const list = document.getElementById('list');
+  function draw() {
+    list.innerHTML = '';
+    if (!books.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'Nothing on the list yet.'; list.appendChild(li); return; }
+    books.forEach((b, i) => {
+      const li = document.createElement('li'); if (b.d) li.className = 'done';
+      const c = document.createElement('input'); c.type = 'checkbox'; c.checked = b.d; c.setAttribute('aria-label', 'Read ' + b.t);
+      c.addEventListener('change', () => { b.d = c.checked; draw(); });
+      const s = document.createElement('span'); s.textContent = b.t;
+      li.append(c, s); list.appendChild(li);
+    });
+  }
+  document.getElementById('add').addEventListener('submit', e => {
+    e.preventDefault(); const v = document.getElementById('title').value.trim();
+    if (v) { books.push({ t: v, d: false }); document.getElementById('title').value = ''; draw(); }
+  });
+  draw();
+  // Facts for the Feedback Kit's state report (CTX-004): counts only, no titles.
+  window.FeedbackKitStateReport = () => ({ books: books.length, read: books.filter(b => b.d).length });
+}
+</script>
+</body>
+</html>

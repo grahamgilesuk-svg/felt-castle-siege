@@ -43,11 +43,11 @@ const mock = (owner) => `
   await p.click('#launch-btn'); await p.waitForTimeout(600);
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
   await p.fill('#fk-ask', 'Why does the boulder go off the screen?'); await p.click('text=Ask Claude');
-  await p.waitForFunction(() => document.querySelectorAll('.fk-claude').length === 1 && !/Thinking/.test(document.querySelector('.fk-claude').textContent));
-  const ans = await p.textContent('.fk-claude'); const call = await p.evaluate(() => __calls[0]);
+  await p.waitForFunction(() => document.querySelectorAll('.fk-ai').length === 1 && !/Thinking/.test(document.querySelector('.fk-ai').textContent));
+  const ans = await p.textContent('.fk-ai'); const call = await p.evaluate(() => __calls[0]);
   ok('Chat answers using the picture and the game rules', /checkpoints/.test(ans) && call.images === 1, ans);
   await p.fill('#fk-ask', 'And how would you fix it?'); await p.click('text=Ask Claude');
-  await p.waitForFunction(() => document.querySelectorAll('.fk-claude').length === 2 && !/Thinking/.test(document.querySelectorAll('.fk-claude')[1].textContent));
+  await p.waitForFunction(() => document.querySelectorAll('.fk-ai').length === 2 && !/Thinking/.test(document.querySelectorAll('.fk-ai')[1].textContent));
   ok('Follow-up question carries the earlier conversation', (await p.evaluate(() => __calls[1].n)) === 5);
   await p.click('text=Save note');
   await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });

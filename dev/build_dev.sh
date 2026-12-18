@@ -1,16 +1,32 @@
 #!/bin/sh
-# Builds the DEVELOPMENT copy with the Feedback Kit. Never copy the result to index.html
-# or felt_castle_siege.html: those are the public game and must not contain the kit.
+# Builds the DEVELOPMENT copies with the Feedback Kit. Never copy them to index.html or
+# felt_castle_siege.html: those are the public game and must not contain the kit.
+#   dev/felt_castle_siege_dev.html  the game + kit core + platforms + the game's own connection
+#   dev/test-app/test_app_dev.html  an ordinary test app + the SAME kit core + platforms + page connection
 set -e
 cd "$(dirname "$0")/.."
+K=dev/feedback-kit
+kit() { # $1 = output file, $2 = connection file
+  printf '<script id="feedback-kit-core">\n' >> "$1"; cat $K/core.js >> "$1"
+  printf '</script>\n<script id="feedback-kit-platform-claude">\n' >> "$1"; cat $K/platform-claude.js >> "$1"
+  printf '</script>\n<script id="feedback-kit-platform-browser">\n' >> "$1"; cat $K/platform-browser.js >> "$1"
+  printf '</script>\n<script id="feedback-kit-connection">\n' >> "$1"; cat "$2" >> "$1"
+  printf '</script>\n' >> "$1"
+}
+# Game
 out=dev/felt_castle_siege_dev.html
-sed 's#</title>#</title>\n<meta name="claude:search" content="A development test copy of Felt Castle Siege, a felt-textured catapult physics game, with a pink feedback button. Pressing it pauses the game, captures the scene, and lets you draw on it and write a note about a problem or idea.">#' src/head.html > "$out"
-printf '<script id="felt-siege-core">\n' >> "$out"
-cat src/core.js >> "$out"
-printf '</script>\n<script id="felt-siege-ui">\n' >> "$out"
-cat src/ui.js >> "$out"
-printf '</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", buttonHost: ".stage", appVersion: "%s-dev" };\n</script>\n<script id="feedback-kit">\n' "$(grep -o "VERSION = '[^']*'" src/core.js | head -1 | cut -d"'" -f2)" >> "$out"
-cat dev/feedback_kit.js >> "$out"
-printf '</script>\n' >> "$out"
+sed 's#</title>#</title>\n<meta name="claude:search" content="A development test copy of Felt Castle Siege, a felt-textured catapult physics game, with a pink feedback button. Pressing it pauses the game, captures the scene, and lets you draw on it, write a note and talk to Claude about the moment.">#' src/head.html > "$out"
+printf '<script id="felt-siege-core">\n' >> "$out"; cat src/core.js >> "$out"
+printf '</script>\n<script id="felt-siege-ui">\n' >> "$out"; cat src/ui.js >> "$out"
+printf '</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", allowWithoutIdentityCheck: true, appVersion: "%s-dev" };\n</script>\n' "$(grep -o "VERSION = '[^']*'" src/core.js | head -1 | cut -d"'" -f2)" >> "$out"
+kit "$out" dev/felt_castle_siege_connection.js
 cat src/tail.html >> "$out"
+echo "Built $out"
+# Ordinary test app
+out=dev/test-app/test_app_dev.html
+sed '/<\/body>/,$d' dev/test-app/app.html > "$out"
+printf '<!-- html2canvas 1.4.1, MIT licence: see dev/feedback-kit/vendor/html2canvas-LICENSE.txt -->\n<script id="html2canvas">\n' >> "$out"; cat $K/vendor/html2canvas.min.js >> "$out"
+printf '\n</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", appId: "reading-list-test", allowWithoutIdentityCheck: true, appVersion: "1.0-dev" };\n</script>\n' >> "$out"
+kit "$out" $K/host-page.js
+printf '</body>\n</html>\n' >> "$out"
 echo "Built $out"
