@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#5d7f44">
+<title>Felt Castle Siege — Blocks Edition</title>
+<style>
+  :root {
+    --felt: #7ba05b;
+    --felt-dark: #5d7f44;
+    --parchment: #f3ead7;
+    --ink: #3d3327;
+    --stitch: #8a6f4d;
+    --accent: #b34a3a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 1rem;
+    background: var(--parchment);
+    color: var(--ink);
+    font-family: Georgia, 'Times New Roman', serif;
+    line-height: 1.45;
+  }
+  header { max-width: 1140px; margin: 0 auto 0.75rem; text-align: center; }
+  .kicker { letter-spacing: 0.28em; font-size: 0.72rem; margin: 0; text-transform: uppercase; }
+  h1 { margin: 0.15rem 0 0.1rem; font-size: 1.9rem; letter-spacing: 0.04em; }
+  .tagline { margin: 0; font-style: italic; }
+  .edition { margin: 0.3rem 0 0; font-size: 0.78rem; letter-spacing: 0.18em; text-transform: uppercase; color: #6d5c44; }
+  main { max-width: 1140px; margin: 0 auto; }
+  .stage {
+    border: 3px solid var(--stitch);
+    border-radius: 14px;
+    padding: 6px;
+    background: var(--felt-dark);
+    box-shadow: 0 4px 14px rgba(61, 51, 39, 0.25);
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    background: var(--felt);
+    touch-action: none;
+    outline: none;
+  }
+  canvas:focus-visible { box-shadow: 0 0 0 3px #ffd76a; }
+  .hud {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+    padding: 0.6rem 0.1rem 0.2rem;
+    font-size: 0.9rem;
+  }
+  .hud > span {
+    background: #fffaf0;
+    border: 2px solid var(--stitch);
+    border-radius: 999px;
+    padding: 0.3rem 0.85rem;
+    white-space: nowrap;
+  }
+  .hud strong { font-size: 1.15rem; }
+  #status-text { font-style: italic; background: transparent; border-style: dashed; }
+  #save-status { font-size: 0.78rem; color: #6d5c44; background: transparent; border-style: dotted; }
+  .controls, .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1rem;
+    align-items: center;
+    padding: 0.4rem 0.2rem;
+  }
+  label { display: inline-flex; align-items: center; gap: 0.45rem; }
+  input[type="range"] { min-height: 44px; }
+  select, button {
+    font: inherit;
+    min-height: 44px;
+    padding: 0.35rem 0.9rem;
+    border: 2px solid var(--stitch);
+    border-radius: 9px;
+    background: #fffaf0;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 3px solid #b34a3a;
+    outline-offset: 2px;
+  }
+  #launch-btn {
+    background: linear-gradient(#c85a48, var(--accent));
+    border-color: #7d3126;
+    color: #fff7ec;
+    font-weight: bold;
+    font-size: 1.05rem;
+    min-height: 52px;
+    padding: 0.4rem 1.6rem;
+    box-shadow: 0 3px 0 #7d3126;
+  }
+  #launch-btn:not(:disabled):active { transform: translateY(2px); box-shadow: 0 1px 0 #7d3126; }
+  .hint { font-size: 0.82rem; color: #6d5c44; margin: 0.2rem 0.2rem 0.6rem; }
+  .hint-touch { display: none; }
+  @media (pointer: coarse) {
+    .hint-keys { display: none; }
+    .hint-touch { display: inline; }
+  }
+  #inspector-panel {
+    border: 2px dashed var(--stitch);
+    border-radius: 10px;
+    padding: 0.8rem 1rem;
+    margin: 0.5rem 0;
+    background: #fffaf0;
+  }
+  #inspector-panel h2 { margin-top: 0; font-size: 1.05rem; }
+  #inspector-body { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 1rem; margin: 0.5rem 0; }
+  #inspector-body dt { font-weight: bold; }
+  #inspector-body dd { margin: 0; }
+  #inspector-components { padding-left: 1.2rem; }
+  #inspector-components li { margin-bottom: 0.25rem; }
+  #inspector-components .kind { font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: #6d5c44; }
+  dialog {
+    border: 3px solid var(--stitch);
+    border-radius: 14px;
+    padding: 1.2rem 1.5rem;
+    background: var(--parchment);
+    color: var(--ink);
+    max-width: 24rem;
+  }
+  dialog::backdrop { background: rgba(40, 32, 20, 0.55); }
+  dialog h2 { margin-top: 0; }
+  dialog .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.9rem; }
+  @media (max-width: 640px) {
+    body { padding: 0.5rem; }
+    header { margin-bottom: 0.4rem; }
+    .kicker, .edition { display: none; }
+    h1 { font-size: 1.35rem; }
+    .tagline { font-size: 0.85rem; }
+    .stage { border-width: 2px; padding: 3px; border-radius: 10px; }
+    .controls, .toolbar { gap: 0.35rem; }
+    .controls label { flex: 1 1 100%; }
+    .controls label input[type="range"] { flex: 1; }
+    #launch-btn { flex: 1 1 100%; }
+    button, select { padding: 0.3rem 0.6rem; }
+    .hud { gap: 0.3rem; }
+    .hud > span { padding: 0.25rem 0.6rem; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <p class="kicker">A small siege, stitched by hand</p>
+  <h1>Felt Castle Siege</h1>
+  <p class="tagline">Pull back. Let go. Bring down the crown.</p>
+  <p class="edition">Blocks · Edition / 02 · Castle</p>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="game-canvas" width="1100" height="620" tabindex="0"
+      aria-label="Siege play field. Up and down arrows aim, left and right arrows set power, space launches, P pauses."></canvas>
+  </div>
+  <section class="hud" aria-live="polite">
+    <span>Shots <strong id="shot-count">3</strong></span>
+    <span>Score <strong id="score-value">0</strong></span>
+    <span>Best <strong id="best-value">0</strong></span>
+    <span id="status-text">Ready to aim.</span>
+    <span id="save-status">Progress saved on this device.</span>
+  </section>
+  <section class="controls">
+    <label for="angle-slider">Launch angle
+      <input id="angle-slider" type="range" min="0" max="80" value="35" step="1">
+      <span id="angle-value">35&deg;</span>
+    </label>
+    <label for="power-slider">Power
+      <input id="power-slider" type="range" min="10" max="100" value="80" step="1">
+      <span id="power-value">80%</span>
+    </label>
+    <button id="launch-btn" type="button">Launch boulder</button>
+  </section>
+  <section class="toolbar">
+    <label for="level-select">Level
+      <select id="level-select"></select>
+    </label>
+    <button id="reset-btn" type="button">Reset level</button>
+    <button id="pause-btn" type="button">Pause</button>
+    <button id="sound-btn" type="button" aria-pressed="false">Sound off</button>
+    <button id="inspector-toggle" type="button" aria-expanded="false">Blocks inspector</button>
+  </section>
+  <p class="hint hint-keys">Arrow keys: aim and power. Space: launch. P: pause. Escape: cancel a drag.</p>
+  <p class="hint hint-touch">Drag anywhere on the scene to aim, release to fire. Or use the sliders.</p>
+  <section id="inspector-panel" hidden>
+    <h2>Blocks inspector</h2>
+    <label><input id="hitbox-toggle" type="checkbox"> Show hitboxes</label>
+    <dl id="inspector-body"></dl>
+    <h3>Components</h3>
+    <ul id="inspector-components"></ul>
+  </section>
+  <dialog id="result-dialog">
+    <h2 id="result-title"></h2>
+    <p id="result-detail"></p>
+    <div class="actions">
+      <button id="result-next" type="button">Next level</button>
+      <button id="result-replay" type="button">Replay level</button>
+      <button id="result-close" type="button">Inspect castle</button>
+    </div>
+  </dialog>
+</main>
