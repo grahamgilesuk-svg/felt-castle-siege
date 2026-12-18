@@ -11,8 +11,8 @@
 
   var COMPONENTS = [
     ['DragBlock', 'Functional', 'Owns one pointer, clamps the pull and returns launch vectors.'],
-    ['PhysicsIntegratorBlock', 'Functional', 'Semi-implicit Euler integration and ground contact at 120 Hz.'],
-    ['CollisionBlock', 'Functional', 'Circle-box and box-box contacts with impulse, friction and separation.'],
+    ['PhysicsEngine', 'Functional', 'Planck.js (Box2D, MIT licence): rotating blocks that tip, topple and stack, at 120 Hz.'],
+    ['MaterialsBlock', 'Functional', 'Wood breaks, stone is heavy and tough, glass shatters; damage from impact speed and weight.'],
     ['TrajectoryPredictorBlock', 'Functional', 'Free-flight preview samples from the flight integrator.'],
     ['SessionStorageBlock', 'Functional', 'Validated progress persistence with safe failure handling.'],
     ['FixedStepClockBlock', 'Functional', 'Fixed 120 Hz simulation stepping independent of drawing.'],
@@ -58,7 +58,12 @@
     flash: 0,
     pendingResult: null,
     roundOver: false,
-    cam: { x: 0, y: 0, s: 1 }
+    cam: { x: 0, y: 0, s: 1 },
+    camSettled: false,
+    camReturn: null,
+    camWasFlying: false,
+    fade: null,
+    reload: 0
   };
 
   var rngSeed = 987654321;
@@ -199,7 +204,7 @@
     on(els.resultNext, 'click', onNextLevel);
     on(els.resultReplay, 'click', function () {
       closeResult();
-      loadLevel(world.level);
+      restartWithFade(world.level);
     });
     on(els.resultClose, 'click', closeResult);
     on(doc, 'visibilitychange', onVisibilityChange);
@@ -365,6 +370,8 @@
     ui.cam.s = 1;
     ui.cam.x = 0;
     ui.cam.y = 0;
+    ui.camReturn = null;
+    ui.camWasFlying = false;
     world.reset(index);
     ui.particles.length = 0;
     ui.floats.length = 0;
@@ -375,14 +382,34 @@
     updateHUD();
   }
 
+  // Starting a round again fades out and back in instead of cutting (the owner's live test,
+  // 18 Dec 2026: "Reset is too quick"; games such as Angry Birds dim the level, then fade).
+  var FADE_OUT = 0.25, FADE_IN = 0.35;
+  function restartWithFade(index, after) {
+    if (ui.fade) return;
+    if (ui.reducedMotion) { loadLevel(index); if (after) after(); return; }
+    ui.fade = { phase: 'out', t: 0, index: index, after: after || null };
+  }
+  function updateFade(dt) {
+    var f = ui.fade;
+    if (!f) return;
+    f.t += dt;
+    if (f.phase === 'out' && f.t >= FADE_OUT) {
+      loadLevel(f.index);
+      if (f.after) f.after();
+      f.phase = 'in'; f.t = 0;
+    } else if (f.phase === 'in' && f.t >= FADE_IN) {
+      ui.fade = null;
+    }
+  }
+
   function onNextLevel() {
     var next = world.level + 1;
     closeResult();
     if (next < Core.Levels.length && next <= ui.unlocked) {
-      loadLevel(next);
-      persistState();
+      restartWithFade(next, persistState);
     } else {
-      loadLevel(world.level);
+      restartWithFade(world.level);
     }
   }
 
@@ -471,11 +498,34 @@
   function updateCamera(dt) {
     var target = { x: 0, y: 0, s: 1 };
     var proj = world.projectile;
-    if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion) {
+    // When a shot ends, glide back to the normal view over 1.2 seconds, starting and finishing
+    // gently, in place of a quick snap (the owner's live test, 18 Dec 2026: "Reset is too quick").
+    var flying = world.state === 'FLYING';
+    if (!flying && ui.camWasFlying && !ui.reducedMotion &&
+        (ui.cam.s !== 1 || ui.cam.x !== 0 || ui.cam.y !== 0)) {
+      ui.camReturn = { x: ui.cam.x, y: ui.cam.y, s: ui.cam.s, t: 0 };
+    }
+    ui.camWasFlying = flying;
+    if (flying) ui.camReturn = null;
+    if (ui.camReturn) {
+      var r = ui.camReturn;
+      r.t += dt;
+      var u = Math.min(1, r.t / 1.2), e = u * u * (3 - 2 * u);
+      ui.cam.x = r.x * (1 - e);
+      ui.cam.y = r.y * (1 - e);
+      ui.cam.s = r.s + (1 - r.s) * e;
+      if (u >= 1) { ui.camReturn = null; ui.cam.x = 0; ui.cam.y = 0; ui.cam.s = 1; }
+      return;
+    }
+    // Once the boulder starts hitting the castle, hold the normal view unless the boulder leaves it
+    // by more than 40px, so small bounces do not make the camera zoom in and out (the owner's live
+    // test, 18 Dec 2026: "it seems to wobble like left right ... trying to get the focus correct").
+    var settledHere = ui.camSettled && proj.x > -40 && proj.x < World.width + 40 && proj.y > -40;
+    if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion && !settledHere) {
       var m = 90;
       var lead = 0.35;
       var px = proj.x + proj.vx * lead;
-      var py = proj.y + proj.vy * lead;
+      var py = Math.min(proj.y + proj.vy * lead, World.groundY);   // never aim below the ground
       var x0 = Math.max(-60, Math.min(0, px - m));
       var y0 = Math.max(-430, Math.min(0, py - m));
       var x1 = Math.min(World.width + 760, Math.max(World.width, px + m));
@@ -493,7 +543,7 @@
     var vhNow = World.height / ui.cam.s;
     var outNow = Math.max(ui.cam.x - proj.x, proj.x - (ui.cam.x + vwNow),
       ui.cam.y - proj.y, proj.y - (ui.cam.y + vhNow), 0);
-    if (proj.alive && outNow > 40) {
+    if (flying && proj.alive && outNow > 40) {
       ui.cam.s = target.s;
       ui.cam.x = target.x;
       ui.cam.y = target.y;
@@ -546,7 +596,7 @@
 
   function onPointerDown(e) {
     if (roundOverActive() && !ui.paused) {
-      loadLevel(world.level);
+      restartWithFade(world.level);
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
@@ -592,7 +642,7 @@
     var step = e.shiftKey ? 5 : 1;
     var handled = true;
     if (roundOverActive() && (key === ' ' || key === 'Spacebar' || key === 'Enter')) {
-      loadLevel(world.level);
+      restartWithFade(world.level);
     } else if (key === 'ArrowUp') setAngle(ui.angle + step);
     else if (key === 'ArrowDown') setAngle(ui.angle - step);
     else if (key === 'ArrowLeft') setPower(ui.power - step);
@@ -665,6 +715,41 @@
       life: (opts && opts.life) || (0.5 + rnd() * 0.7),
       color: opts && opts.color
     });
+  }
+
+  // When a block breaks, its pieces fall away as visible chunks that keep the block's motion:
+  // wood snaps into a few planks, glass shatters into many small panes, stone cracks into lumps.
+  var CHUNK_STYLE = {
+    timber: { n: 3, color: '#a4703a', edge: '#6e4620' },
+    glass: { n: 9, color: 'rgba(206, 236, 243, 0.9)', edge: 'rgba(120, 170, 185, 0.9)' },
+    stone: { n: 4, color: '#9d9ea6', edge: '#66676f' },
+    powder: { n: 3, color: '#7a4a2a', edge: '#4a2a14' }
+  };
+  function spawnChunks(e) {
+    if (ui.reducedMotion || !(e.hw > 0)) return;
+    var style = CHUNK_STYLE[e.material];
+    if (!style) return;
+    var ang = e.angle || 0, ca = Math.cos(ang), sa = Math.sin(ang);
+    var long = e.hh > e.hw;
+    var n = style.n;
+    for (var i = 0; i < n; i++) {
+      // pieces are laid along the block's long side, in the block's own frame
+      var f = (i + 0.5) / n - 0.5;
+      var lx = long ? 0 : f * e.hw * 2, ly = long ? f * e.hh * 2 : 0;
+      var pw = long ? e.hw * 2 : e.hw * 2 / n, ph = long ? e.hh * 2 / n : e.hh * 2;
+      if (e.material === 'glass') { pw *= 0.5 + rnd() * 0.5; ph *= 0.5 + rnd() * 0.5; lx += (rnd() - 0.5) * e.hw; ly += (rnd() - 0.5) * e.hh * 0.3; }
+      if (ui.particles.length >= 500) ui.particles.shift();
+      ui.particles.push({
+        kind: 'chunk', material: e.material,
+        x: e.x + lx * ca - ly * sa, y: e.y + lx * sa + ly * ca,
+        vx: (e.vx || 0) * 0.6 + (rnd() - 0.5) * 160 + lx * 3,
+        vy: (e.vy || 0) * 0.6 - 60 - rnd() * 140 + ly * 2,
+        w: Math.max(4, pw * 0.92), h: Math.max(4, ph * 0.92),
+        size: 4, rot: ang, vr: (rnd() - 0.5) * 9,
+        age: 0, life: 1.4 + rnd() * 0.6,
+        color: style.color, edge: style.edge
+      });
+    }
   }
 
   var CONFETTI_COLORS = ['#e85d4a', '#f2b134', '#68b06a', '#5a9bd5', '#c77dba', '#f5efdd'];
@@ -758,8 +843,10 @@
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.rot += p.vr * dt;
-      if (p.kind !== 'smoke' && p.y > World.groundY - 2) {
-        p.y = World.groundY - 2;
+      var floorGap = p.kind === 'chunk' ? Math.min(p.w, p.h) / 2 : 2;
+      if (p.kind === 'chunk' && p.y > World.groundY - floorGap) p.vr *= 0.6;
+      if (p.kind !== 'smoke' && p.y > World.groundY - floorGap) {
+        p.y = World.groundY - floorGap;
         p.vy *= -0.3;
         p.vx *= 0.85;
       }
@@ -773,6 +860,7 @@
     if (ui.armSwing > 0) ui.armSwing = Math.max(0, ui.armSwing - dt * 2.4);
     if (ui.bandSnap > 0) ui.bandSnap = Math.max(0, ui.bandSnap - dt * 4);
     if (ui.flash > 0) ui.flash = Math.max(0, ui.flash - dt * 3);
+    if (ui.reload > 0) ui.reload = Math.max(0, ui.reload - dt * 2);
     if (ui.banner) {
       ui.banner.age += dt;
       if (ui.banner.age > 2.4) ui.banner = null;
@@ -1239,7 +1327,8 @@
     g.lineCap = 'butt';
   }
 
-  function drawBoulder(g, x, y, r) {
+  function drawBoulder(g, x, y, r, spin) {
+    var a0 = spin || 0;      // the stitching turns as the boulder rolls; the shine stays put
     var grad = g.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.2, x, y, r);
     grad.addColorStop(0, '#9aa0ad');
     grad.addColorStop(0.6, '#757b88');
@@ -1252,10 +1341,10 @@
     g.lineWidth = 1.6;
     if (typeof g.setLineDash === 'function') g.setLineDash([3, 3]);
     g.beginPath();
-    g.arc(x, y, r * 0.62, 0.4, Math.PI - 0.4);
+    g.arc(x, y, r * 0.62, a0 + 0.4, a0 + Math.PI - 0.4);
     g.stroke();
     g.beginPath();
-    g.arc(x, y, r * 0.62, Math.PI + 0.4, Math.PI * 2 - 0.4);
+    g.arc(x, y, r * 0.62, a0 + Math.PI + 0.4, a0 + Math.PI * 2 - 0.4);
     g.stroke();
     if (typeof g.setLineDash === 'function') g.setLineDash([]);
     g.strokeStyle = 'rgba(255,255,255,0.4)';
@@ -1312,11 +1401,15 @@
     for (i = 0; i < bodies.length; i++) {
       body = bodies[i];
       if (!body.alive || body.isProjectile) continue;
-      var bx = body.x - body.hw;
-      var by = body.y - body.hh;
+      // Blocks now tip and spin, so each one is drawn in its own turned frame around its centre.
       var bw = body.hw * 2;
       var bh = body.hh * 2;
-      if (body.material === 'crown') drawCrown(ctx, body);
+      var bx = -body.hw;
+      var by = -body.hh;
+      ctx.save();
+      ctx.translate(body.x, body.y);
+      if (body.angle) ctx.rotate(body.angle);
+      if (body.material === 'crown') drawCrown(ctx, { x: 0, y: 0, hw: body.hw, hh: body.hh, id: body.id, hp: body.hp, maxHp: body.maxHp });
       else if (body.material === 'timber') drawTimber(ctx, bx, by, bw, bh);
       else if (body.material === 'stone') drawStone(ctx, bx, by, bw, bh);
       else if (body.material === 'glass') drawGlass(ctx, bx, by, bw, bh);
@@ -1326,6 +1419,7 @@
         ctx.fillRect(bx, by, bw, bh);
       }
       if (body.material !== 'crown') drawCracks(ctx, body, bx, by, bw, bh);
+      ctx.restore();
     }
 
     var proj = world.projectile;
@@ -1373,7 +1467,16 @@
       ctx.lineTo(boulderX + 6, boulderY + 4);
       ctx.stroke();
       ctx.lineCap = 'butt';
-      drawBoulder(ctx, boulderX, boulderY, proj.radius);
+      // The next boulder drops gently into the catapult over 0.5 s instead of appearing at once
+      // (the owner's live test, 18 Dec 2026: "the reset to the starting point ... is too brisk").
+      if (ui.reload > 0) {
+        var u = 1 - ui.reload, e2 = 1 - (1 - u) * (1 - u);
+        ctx.globalAlpha = Math.min(1, u * 2);
+        drawBoulder(ctx, boulderX, boulderY - 70 * (1 - e2), proj.radius);
+        ctx.globalAlpha = 1;
+      } else {
+        drawBoulder(ctx, boulderX, boulderY, proj.radius);
+      }
     } else if (proj.alive) {
       if (ui.bandSnap > 0) {
         ctx.strokeStyle = 'rgba(74, 58, 40, ' + (ui.bandSnap * 0.8).toFixed(2) + ')';
@@ -1383,7 +1486,7 @@
         ctx.lineTo(tipX + Math.cos(armAngle) * 30 * ui.bandSnap, tipY + Math.sin(armAngle) * 30 * ui.bandSnap);
         ctx.stroke();
       }
-      drawBoulder(ctx, boulderX, boulderY, proj.radius);
+      drawBoulder(ctx, boulderX, boulderY, proj.radius, proj.angle);
     }
 
     for (i = 0; i < ui.particles.length; i++) {
@@ -1445,7 +1548,11 @@
           ctx.arc(body.x, body.y, body.radius, 0, Math.PI * 2);
           ctx.stroke();
         } else {
-          ctx.strokeRect(body.x - body.hw, body.y - body.hh, body.hw * 2, body.hh * 2);
+          ctx.save();
+          ctx.translate(body.x, body.y);
+          if (body.angle) ctx.rotate(body.angle);
+          ctx.strokeRect(-body.hw, -body.hh, body.hw * 2, body.hh * 2);
+          ctx.restore();
         }
       }
     }
@@ -1455,6 +1562,14 @@
 
   function renderOverlays() {
     if (!ctx) return;
+    drawRoundOverlays();
+    if (ui.fade) {
+      var a = ui.fade.phase === 'out' ? ui.fade.t / FADE_OUT : 1 - ui.fade.t / FADE_IN;
+      ctx.fillStyle = 'rgba(40, 32, 20, ' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+      ctx.fillRect(0, 0, World.width, World.height);
+    }
+  }
+  function drawRoundOverlays() {
     if (ui.paused) {
       ctx.fillStyle = 'rgba(40, 32, 20, 0.45)';
       ctx.fillRect(0, 0, World.width, World.height);
@@ -1476,7 +1591,7 @@
       ctx.textAlign = 'left';
     }
 
-    if (roundOverActive() && !ui.paused) {
+    if (roundOverActive() && !ui.paused && !ui.fade) {
       ctx.fillStyle = 'rgba(61, 51, 39, 0.92)';
       rr(ctx, World.width / 2 - 210, World.height - 78, 420, 54, 12);
       ctx.fill();
@@ -1497,7 +1612,18 @@
   function drawParticle(p) {
     var alpha = Math.max(0, 1 - p.age / p.life);
     ctx.globalAlpha = alpha * 0.9;
-    if (p.kind === 'sliver') {
+    if (p.kind === 'chunk') {
+      ctx.globalAlpha = Math.min(1, (p.life - p.age) / 0.4);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.strokeStyle = p.edge;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    } else if (p.kind === 'sliver') {
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
@@ -1547,15 +1673,18 @@
     for (var i = 0; i < events.length; i++) {
       var e = events[i];
       if (e.type === 'launch') {
+        ui.camSettled = false;
         ui.armSwing = 1;
         ui.bandSnap = 1;
         ui.trail.length = 0;
         playTone(180, 0.12, 'square', 0.05);
       } else if (e.type === 'hit') {
+        ui.camSettled = true;
         spawnHitParticles(e.material, e.x, e.y, e.damage);
         playMaterialSound(e.material);
       } else if (e.type === 'destroy') {
         spawnBurst(e.material, e.x, e.y);
+        spawnChunks(e);
         if (e.material === 'crown') {
           addFloat('+1000 CROWN!', e.x, e.y - 24, true);
           ui.shake = Math.max(ui.shake, 6);
@@ -1570,11 +1699,12 @@
         ui.flash = 1;
         playTone(70, 0.4, 'sawtooth', 0.09);
       } else if (e.type === 'ready') {
+        ui.reload = ui.reducedMotion ? 0 : 1;     // the next boulder drops into the catapult
         setStatus('Ready to aim.');
       } else if (e.type === 'win') {
         onWin(e);
       } else if (e.type === 'lose') {
-        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 1 };
+        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 2.6 };
         playTone(120, 0.3, 'triangle', 0.05);
       } else if (e.type === 'reset') {
         ui.particles.length = 0;
@@ -1584,6 +1714,7 @@
         ui.flash = 0;
         ui.armSwing = 0;
         ui.bandSnap = 0;
+        ui.reload = 0;
         ui.pendingResult = null;
         ui.banner = {
           text: 'Level ' + (e.level + 1) + ' \u00B7 ' + Core.Levels[e.level].name,
@@ -1606,7 +1737,7 @@
     var crown = world.crown;
     spawnConfetti(crown ? crown.x : World.width / 2, crown ? crown.y : 200);
     setStatus('Castle taken!');
-    ui.pendingResult = { won: true, score: e.score, age: 0, delay: 1.8 };
+    ui.pendingResult = { won: true, score: e.score, age: 0, delay: 2.6 };   // after the pieces settle
     playTone(660, 0.25, 'square', 0.06);
   }
 
@@ -1628,6 +1759,7 @@
       ui.trail.length = 0;
     }
     updateParticles(dt);
+    updateFade(dt);
     updateCamera(dt);
     render();
     renderOverlays();

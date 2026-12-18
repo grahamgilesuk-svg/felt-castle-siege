@@ -7,10 +7,11 @@
 A complete, offline, single-file HTML physics puzzle game, live at:
 **https://grahamgilesuk-svg.github.io/felt-castle-siege/**
 
-- 3 levels, 3 boulders per attempt, arcade translational physics (no rotation/toppling)
+- 3 levels, 3 boulders per attempt, real rigid-body physics (Planck.js, a Box2D version): blocks tip, topple, spin and fall
+- Materials behave differently: glass shatters at a touch, wood is shoved, damaged and breaks after a hit or two, stone is heavy and shrugs off damage
 - Win by destroying the crown block or displacing it 42px
 - Textured felt art (all canvas-drawn, no image assets), flight camera, tap-to-continue, drag-anywhere aiming, synthesized audio
-- Zero dependencies: no frameworks, no network calls, no build step
+- One dependency, inlined: Planck.js 1.5.1 (MIT licence, `src/planck.min.js`, licence text in `src/PLANCK_LICENSE.txt`). No network calls; works offline as one file
 
 This game is **feature-complete and live**. It now serves as the design prototype for a planned native iOS sequel (see `NOISE_COMPLAINT_DESIGN.md`).
 
@@ -21,10 +22,11 @@ This game is **feature-complete and live**. It now serves as the design prototyp
 | `index.html` | THE game — byte-copy of `felt_castle_siege.html`, served by GitHub Pages at the URL above |
 | `felt_castle_siege.html` | The deliverable file (identical to index.html) |
 | `src/head.html` | Page head: CSS, HUD markup, dialog markup (everything before the scripts) |
-| `src/core.js` | DOM-free physics/round engine → `globalThis.FeltSiegeCore` |
+| `src/planck.min.js` | Planck.js 1.5.1 physics engine (MIT), inlined unchanged except the source-map line |
+| `src/core.js` | DOM-free round engine built on Planck.js → `globalThis.FeltSiegeCore` |
 | `src/ui.js` | Rendering, input, HUD, audio, camera, dialogs (consumes FeltSiegeCore) |
 | `src/tail.html` | `</body></html>` |
-| `core_tests.cjs` | 27 headless physics/round checks (pure Node, no browser) |
+| `core_tests.cjs` | 32 headless physics/round checks (pure Node, no browser) |
 | `ui_tests.cjs` | 10 simulated-UI checks (DOM/canvas/rAF fakes, pure Node) |
 | `browser_tests.cjs` | 9 real-Chromium checks (needs playwright + headless Chromium) |
 | `felt_castle_siege_review_and_spec.md` | Original v2.0 spec and review findings (partially outdated — dialogs/camera evolved since) |
@@ -33,16 +35,10 @@ This game is **feature-complete and live**. It now serves as the design prototyp
 
 ## Building the deliverable from source
 
-The single file is assembled by concatenation (this exact command reproduces the shipped file byte-identically):
+The single file is assembled by concatenation, and `index.html` is copied from it:
 
 ```bash
-cat src/head.html > felt_castle_siege.html
-printf '<script id="felt-siege-core">\n' >> felt_castle_siege.html
-cat src/core.js >> felt_castle_siege.html
-printf '</script>\n<script id="felt-siege-ui">\n' >> felt_castle_siege.html
-cat src/ui.js >> felt_castle_siege.html
-printf '</script>\n' >> felt_castle_siege.html
-cat src/tail.html >> felt_castle_siege.html
+./build.sh
 ```
 
 **Always edit `src/*`, then reassemble — never edit the assembled HTML.**
@@ -52,7 +48,7 @@ cat src/tail.html >> felt_castle_siege.html
 `core_tests.cjs` and `ui_tests.cjs` need only Node 18+:
 
 ```bash
-node core_tests.cjs   # 27 checks
+node core_tests.cjs   # 32 checks
 node ui_tests.cjs     # 10 checks
 ```
 
@@ -68,11 +64,13 @@ Run all three before any commit. Capture exit codes directly (`node x.cjs > out 
 
 ## Architecture
 
-Two embedded scripts in one HTML file, identified by `id="felt-siege-core"` and `id="felt-siege-ui"` (the test suites extract them by these ids — do not rename).
+Three embedded scripts in one HTML file, identified by `id="planck-physics"`, `id="felt-siege-core"` and `id="felt-siege-ui"` (the test suites extract them by these ids — do not rename).
 
 **Core (`src/core.js`)** is DOM-free and deterministic:
 - `SiegeWorld`: step(dt), launch(pull), drag.begin/move/end/cancel, reset(level), snapshot(), drain() event queue
-- Fixed-step physics (1/120s, 8 solver iterations), circle-vs-box contacts
+- Fixed-step physics (1/120s) through Planck.js. Positions stay in screen pixels in the game code; the engine works in metres (`SCALE` = 30 px per metre). Each body record carries `x, y, angle, vx, vy, av, hw, hh, hp`; the engine body sits on a hidden `pb` property
+- Materials (`Materials` in core.js) set density, friction, bounce, health and toughness. Damage comes from the closing speed at each contact (read just before the engine solves it), times the other thing's weight, times the material's toughness. Blocks that fall off the ground count as knocked out
+- After a win or loss the pieces keep settling for `endSettle` (2.5 s) with no damage or scoring
 - Round resolution: shot ends when the boulder is gone, slow (< restSpeed 20), on timeout (12s), or all targets/crown conditions met
 - Events emitted: `launch, hit, destroy, explode, ready, win, lose, reset`
 

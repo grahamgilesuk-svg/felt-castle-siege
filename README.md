@@ -14,7 +14,7 @@ Three boulders per attempt. Win by destroying the crown or knocking it 42 px fro
 
 ## Physics scope
 
-Arcade translational physics only: blocks slide and fall; they do not rotate. No torque, angular inertia, hinged structures, fracture geometry or continuous collision detection. Rotation is explicitly out of scope for this edition.
+Real rigid-body physics through Planck.js (a JavaScript version of Box2D, MIT licence, inlined): blocks tip, topple, spin and fall; glass shatters, wood breaks, stone is heavy and tough.
 
 ## Files
 

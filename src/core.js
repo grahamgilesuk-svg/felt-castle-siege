@@ -1,41 +1,47 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '2.0.0';
+  // Version 3: real rigid-body physics. Blocks tip, topple, spin and fall, using Planck.js
+  // (a JavaScript version of the Box2D engine, MIT licence), which is inlined in the page
+  // as its own script before this one. Everything here stays in screen pixels; the engine
+  // works in metres, so positions are divided by SCALE on the way in and multiplied on the way out.
+  var VERSION = '3.0.0';
 
+  var planck = global.planck;
+  if (!planck || typeof planck.World !== 'function') {
+    throw new Error('Felt Castle Siege needs the Planck.js physics script loaded first');
+  }
+
+  var SCALE = 30;                       // pixels per metre
   var World = { width: 1100, height: 620, groundY: 520 };
   var Sling = { x: 180, y: 400 };
-  var BoulderSpec = { radius: 18, mass: 5 };
+  var BoulderSpec = { radius: 18, mass: 5.65 };
 
   var Defaults = {
-    gravity: 650,
+    gravity: 650,                       // pixels per second squared
     maxPull: 110,
     minPull: 12,
     pullVelocity: 9,
     fixedDt: 1 / 120,
-    solverIterations: 8,
-    restitution: 0.12,
-    restitutionMinSpeed: 120,
-    friction: 0.35,
-    correctionPercent: 0.8,
-    correctionSlop: 0.05,
-    groundDamping: 0.996,
-    boulderBounce: 0.22,
-    boulderBounceMinSpeed: 110,
-    damageMinSpeed: 85,
-    damageBase: 70,
-    damageScale: 0.32,
+    velocityIterations: 10,
+    positionIterations: 6,
+    damageMinSpeed: 200,                // contact speed (px/s) below which nothing is damaged
+    damageBase: 250,
+    damageScale: 0.04,
     damageCooldown: 0.15,
+    maxHitWeight: 6,
     blastRadius: 150,
     blastDamage: 170,
-    blastImpulse: 620,
-    blastLift: 260,
+    blastImpulse: 55,                   // kilogram metres per second at the centre of the blast
+    blastLift: 18,
     crownDisplacement: 42,
     shotTimeout: 12,
     quietTime: 0.65,
     minFlightTime: 1,
     settleTime: 1,
     restSpeed: 20,
+    restSpin: 0.6,                      // radians per second
+    endSettle: 2.5,
     maxFrame: 0.1,
     scorePerBlock: 200,
     scoreCrown: 1000,
@@ -44,13 +50,15 @@
     scoreCap: 100000
   };
 
+  // density: kilograms per square metre (so a big stone slab is far heavier than a small one)
+  // toughness: how much of an impact's damage the material takes (stone shrugs off most of it)
   var Materials = {
-    glass: { mass: 1, hp: 24 },
-    timber: { mass: 3, hp: 110 },
-    stone: { mass: 11, hp: 240 },
-    powder: { mass: 2, hp: 25 },
-    crown: { mass: 1.5, hp: 30 },
-    boulder: { mass: 5, hp: Infinity }
+    glass:   { density: 1.1, friction: 0.25, restitution: 0.05, hp: 15,  toughness: 3 },
+    timber:  { density: 0.9, friction: 0.65, restitution: 0.08, hp: 90,  toughness: 1 },
+    stone:   { density: 5,   friction: 0.85, restitution: 0.02, hp: 320, toughness: 0.3 },
+    powder:  { density: 0.8, friction: 0.6,  restitution: 0.05, hp: 25,  toughness: 1 },
+    crown:   { density: 0.6, friction: 0.7,  restitution: 0.1,  hp: 30,  toughness: 1 },
+    boulder: { density: 5,   friction: 0.6,  restitution: 0.25, hp: Infinity, toughness: 0 }
   };
 
   var Levels = [
@@ -98,22 +106,25 @@
     return value < min ? min : (value > max ? max : value);
   }
 
+  // A plain record the screen code can read (x, y, angle, half sizes, health). The physics
+  // engine's own body is kept on a hidden property so snapshots stay plain data.
   function createBody(options) {
     var materialName = options.material || 'timber';
-    var material = Materials[materialName] || Materials.timber;
+    if (!Materials[materialName]) materialName = 'timber';
+    var material = Materials[materialName];
     var isProjectile = !!options.isProjectile;
-    var mass = isProjectile ? BoulderSpec.mass : material.mass;
-    return {
+    var body = {
       id: options.id || 'body',
       material: materialName,
       x: options.x,
       y: options.y,
+      angle: options.angle || 0,
       hw: options.w / 2,
       hh: options.h / 2,
       vx: 0,
       vy: 0,
-      mass: mass,
-      invMass: 1 / mass,
+      av: 0,
+      mass: isProjectile ? BoulderSpec.mass : material.density * (options.w / SCALE) * (options.h / SCALE),
       hp: isProjectile ? Infinity : material.hp,
       maxHp: isProjectile ? Infinity : material.hp,
       alive: true,
@@ -122,6 +133,8 @@
       grounded: false,
       exploded: false
     };
+    Object.defineProperty(body, 'pb', { value: null, writable: true, enumerable: false });
+    return body;
   }
 
   function pullFromAim(angleDeg, powerPct) {
@@ -183,146 +196,6 @@
       return { x: 0, y: 0 };
     }
     return this.clampPull(x - Sling.x, y - Sling.y);
-  };
-
-  function PhysicsIntegratorBlock(config) {
-    this.config = Object.assign({}, Defaults, config || {});
-  }
-  PhysicsIntegratorBlock.prototype.integrate = function (body, dt) {
-    body.vy += this.config.gravity * dt;
-    body.x += body.vx * dt;
-    body.y += body.vy * dt;
-  };
-  PhysicsIntegratorBlock.prototype.ground = function (body, groundY) {
-    body.grounded = false;
-    var bottom = body.y + body.hh;
-    if (bottom <= groundY) return;
-    body.y = groundY - body.hh;
-    if (body.vy > 0) {
-      var bounce = 0;
-      if (body.isProjectile && body.vy > this.config.boulderBounceMinSpeed) {
-        bounce = this.config.boulderBounce;
-      }
-      body.vy = -body.vy * bounce;
-      if (body.vy > -20) body.vy = 0;
-    }
-    body.grounded = true;
-    body.vx *= this.config.groundDamping;
-  };
-  PhysicsIntegratorBlock.prototype.groundClamp = function (body, groundY) {
-    var bottom = body.y + body.hh;
-    if (bottom > groundY) {
-      body.y = groundY - body.hh;
-      if (body.vy > 0) body.vy = 0;
-    }
-  };
-
-  function CollisionBlock(config) {
-    this.config = Object.assign({}, Defaults, config || {});
-  }
-  CollisionBlock.prototype.circleBox = function (circle, box) {
-    var r = circle.radius;
-    var minX = box.x - box.hw, maxX = box.x + box.hw;
-    var minY = box.y - box.hh, maxY = box.y + box.hh;
-    var cx = clamp(circle.x, minX, maxX);
-    var cy = clamp(circle.y, minY, maxY);
-    var dx = circle.x - cx;
-    var dy = circle.y - cy;
-    var d2 = dx * dx + dy * dy;
-    if (d2 > r * r) return null;
-    var nx, ny, pen;
-    if (d2 > 1e-9) {
-      var d = Math.sqrt(d2);
-      nx = dx / d;
-      ny = dy / d;
-      pen = r - d;
-    } else {
-      var left = circle.x - minX;
-      var right = maxX - circle.x;
-      var top = circle.y - minY;
-      var bottom = maxY - circle.y;
-      var minPen = Math.min(left, right, top, bottom);
-      if (minPen === left) { nx = -1; ny = 0; pen = left + r; }
-      else if (minPen === right) { nx = 1; ny = 0; pen = right + r; }
-      else if (minPen === top) { nx = 0; ny = -1; pen = top + r; }
-      else { nx = 0; ny = 1; pen = bottom + r; }
-    }
-    return { nx: nx, ny: ny, pen: pen };
-  };
-  CollisionBlock.prototype.boxBox = function (a, b) {
-    var dx = b.x - a.x;
-    var dy = b.y - a.y;
-    var px = a.hw + b.hw - Math.abs(dx);
-    var py = a.hh + b.hh - Math.abs(dy);
-    if (px <= 0 || py <= 0) return null;
-    var nx, ny, pen;
-    if (px < py) {
-      nx = dx < 0 ? -1 : 1;
-      ny = 0;
-      pen = px;
-    } else {
-      nx = 0;
-      ny = dy < 0 ? -1 : 1;
-      pen = py;
-    }
-    return { nx: nx, ny: ny, pen: pen };
-  };
-  CollisionBlock.prototype.contact = function (a, b) {
-    var c = null;
-    if (a.isProjectile && !b.isProjectile) {
-      c = this.circleBox(a, b);
-      if (c) { c.nx = -c.nx; c.ny = -c.ny; }
-    } else if (b.isProjectile && !a.isProjectile) {
-      c = this.circleBox(b, a);
-    } else if (!a.isProjectile && !b.isProjectile) {
-      c = this.boxBox(a, b);
-    }
-    if (!c) return null;
-    var rvx = b.vx - a.vx;
-    var rvy = b.vy - a.vy;
-    c.closingSpeed = -(rvx * c.nx + rvy * c.ny);
-    return c;
-  };
-  CollisionBlock.prototype.resolve = function (a, b, c) {
-    var cfg = this.config;
-    if (!(c.pen > 0)) return 0;
-    var invSum = a.invMass + b.invMass;
-    if (invSum <= 0) return 0;
-    var correction = Math.max(c.pen - cfg.correctionSlop, 0) * cfg.correctionPercent / invSum;
-    a.x -= c.nx * correction * a.invMass;
-    a.y -= c.ny * correction * a.invMass;
-    b.x += c.nx * correction * b.invMass;
-    b.y += c.ny * correction * b.invMass;
-    var rvx = b.vx - a.vx;
-    var rvy = b.vy - a.vy;
-    var rv = rvx * c.nx + rvy * c.ny;
-    if (rv >= 0) return 0;
-    var closing = -rv;
-    var e = closing > cfg.restitutionMinSpeed ? cfg.restitution : 0;
-    var j = -(1 + e) * rv / invSum;
-    a.vx -= c.nx * j * a.invMass;
-    a.vy -= c.ny * j * a.invMass;
-    b.vx += c.nx * j * b.invMass;
-    b.vy += c.ny * j * b.invMass;
-    rvx = b.vx - a.vx;
-    rvy = b.vy - a.vy;
-    var rn = rvx * c.nx + rvy * c.ny;
-    var tx = rvx - rn * c.nx;
-    var ty = rvy - rn * c.ny;
-    var tlen = Math.hypot(tx, ty);
-    if (tlen > 1e-6) {
-      tx /= tlen;
-      ty /= tlen;
-      var jt = -(rvx * tx + rvy * ty) / invSum;
-      var maxFriction = cfg.friction * j;
-      if (jt > maxFriction) jt = maxFriction;
-      else if (jt < -maxFriction) jt = -maxFriction;
-      a.vx -= tx * jt * a.invMass;
-      a.vy -= ty * jt * a.invMass;
-      b.vx += tx * jt * b.invMass;
-      b.vy += ty * jt * b.invMass;
-    }
-    return closing;
   };
 
   function TrajectoryPredictorBlock(config) {
@@ -464,16 +337,17 @@
     this.stepsRun = 0;
   };
 
+  function v2(x, y) { return planck.Vec2(x, y); }
+
   function SiegeWorld(config) {
     this.config = Object.assign({}, Defaults, config || {});
-    this.integrator = new PhysicsIntegratorBlock(this.config);
-    this.collision = new CollisionBlock(this.config);
     this.drag = new DragBlock(this.config);
     this.clock = new FixedStepClockBlock(this.config.fixedDt, this.config.maxFrame);
     this.levelCount = Levels.length;
     this.events = [];
     this.pendingDamage = Object.create(null);
     this.damagePairs = Object.create(null);
+    this.physics = null;
     this.reset(0);
   }
   SiegeWorld.prototype.emit = function (event) {
@@ -485,21 +359,96 @@
     this.events = [];
     return events;
   };
+
+  // Builds a fresh physics world: a wide static ground plus one body per block.
+  SiegeWorld.prototype.buildPhysics = function () {
+    var self = this;
+    var pw = new planck.World({ gravity: v2(0, this.config.gravity / SCALE) });
+    var ground = pw.createBody({ type: 'static', position: v2(World.width / 2 / SCALE, (World.groundY + 50) / SCALE) });
+    ground.createFixture(new planck.Box((World.width / 2 + 1200) / SCALE, 50 / SCALE), { friction: 0.9, restitution: 0 });
+    ground.setUserData(null);
+    this.ground = ground;
+    pw.on('pre-solve', function (contact) { self.onPreSolve(contact); });
+    this.physics = pw;
+  };
+  SiegeWorld.prototype.addPhysicsBody = function (body) {
+    var material = Materials[body.material];
+    var pb = this.physics.createBody({
+      type: 'dynamic',
+      position: v2(body.x / SCALE, body.y / SCALE),
+      angle: body.angle,
+      bullet: body.isProjectile,
+      angularDamping: body.isProjectile ? 1.2 : 0.05
+    });
+    var shape = body.isProjectile
+      ? new planck.Circle(body.radius / SCALE)
+      : new planck.Box(body.hw / SCALE, body.hh / SCALE);
+    pb.createFixture(shape, {
+      density: material.density,
+      friction: material.friction,
+      restitution: material.restitution
+    });
+    pb.setUserData(body);
+    body.pb = pb;
+    body.mass = pb.getMass();
+    return pb;
+  };
+  SiegeWorld.prototype.removePhysicsBody = function (body) {
+    if (body.pb && this.physics) this.physics.destroyBody(body.pb);
+    body.pb = null;
+  };
+  SiegeWorld.prototype.syncBody = function (body) {
+    var pb = body.pb;
+    if (!pb) return;
+    var p = pb.getPosition();
+    var v = pb.getLinearVelocity();
+    body.x = p.x * SCALE;
+    body.y = p.y * SCALE;
+    body.angle = pb.getAngle();
+    body.vx = v.x * SCALE;
+    body.vy = v.y * SCALE;
+    body.av = pb.getAngularVelocity();
+  };
+
+  // Called by the engine for every touching pair just before it is solved. The speed at which the
+  // two surfaces are closing (in px/s) decides the damage, as in the earlier versions.
+  SiegeWorld.prototype.onPreSolve = function (contact) {
+    if (this.isTerminal()) return;
+    var fa = contact.getFixtureA(), fb = contact.getFixtureB();
+    var ba = fa.getBody(), bb = fb.getBody();
+    var a = ba.getUserData(), b = bb.getUserData();
+    if (!a && !b) return;
+    var wm = contact.getWorldManifold(null);
+    if (!wm || !contact.getManifold().pointCount) return;
+    var n = wm.normal, pt = wm.points[0];
+    var va = ba.getLinearVelocityFromWorldPoint(pt);
+    var vb = bb.getLinearVelocityFromWorldPoint(pt);
+    var closing = ((va.x - vb.x) * n.x + (va.y - vb.y) * n.y) * SCALE;
+    if (closing > this.config.damageMinSpeed) {
+      this.recordDamage(a, b, closing, pt.x * SCALE, pt.y * SCALE);
+    }
+  };
+
   SiegeWorld.prototype.reset = function (levelIndex) {
     var index = clamp(Math.floor(Number(levelIndex) || 0), 0, Levels.length - 1);
     this.level = index;
     var definition = Levels[index];
+    this.buildPhysics();
     this.bodies = [];
-    for (var i = 0; i < definition.blocks.length; i++) {
+    var i;
+    for (i = 0; i < definition.blocks.length; i++) {
       var block = definition.blocks[i];
-      this.bodies.push(createBody({
+      var body = createBody({
         id: block.id || 'b' + i,
         material: block.material,
         x: block.x,
         y: block.y,
+        angle: block.angle || 0,
         w: block.w,
         h: block.h
-      }));
+      });
+      this.addPhysicsBody(body);
+      this.bodies.push(body);
     }
     this.crown = null;
     for (i = 0; i < this.bodies.length; i++) {
@@ -523,13 +472,18 @@
     this.simTime = 0;
     this.crownScored = false;
     this.explosionCount = 0;
+    this.settleLeft = 0;
     this.damagePairs = Object.create(null);
     this.pendingDamage = Object.create(null);
     this.events = [];
     this.drag.cancel();
     this.clock.reset();
+    this.settling = true;
     var settleSteps = Math.round(this.config.settleTime / this.config.fixedDt);
     for (i = 0; i < settleSteps; i++) this.fixedStep(this.config.fixedDt);
+    this.settling = false;
+    this.simTime = 0;
+    this.damagePairs = Object.create(null);
     this.crownBaseline = this.crown ? { x: this.crown.x, y: this.crown.y } : { x: 0, y: 0 };
     this.emit({ type: 'reset', level: this.level });
   };
@@ -537,77 +491,56 @@
     return this.state === 'WON' || this.state === 'LOST';
   };
   SiegeWorld.prototype.step = function (dtSeconds) {
-    if (this.isTerminal()) return;
+    if (this.isTerminal() && !(this.settleLeft > 0)) return;
     if (typeof dtSeconds !== 'number' || !isFinite(dtSeconds) || dtSeconds <= 0) return;
     this.clock.advance(dtSeconds, this.fixedStep, this);
   };
+  SiegeWorld.prototype.runPhysics = function (dt) {
+    this.pendingDamage = Object.create(null);
+    this.physics.step(dt, this.config.velocityIterations, this.config.positionIterations);
+    var bodies = this.bodies;
+    for (var i = 0; i < bodies.length; i++) {
+      var body = bodies[i];
+      if (body.alive) this.syncBody(body);
+    }
+  };
   SiegeWorld.prototype.fixedStep = function (dt) {
+    if (this.isTerminal()) { this.settleStep(dt); return; }
     this.simTime += dt;
     var flying = this.state === 'FLYING';
     if (flying) this.flightTime += dt;
-    var bodies = this.bodies;
-    var i, body;
-    for (i = 0; i < bodies.length; i++) {
-      body = bodies[i];
-      if (!body.alive) continue;
-      if (body.isProjectile && !flying) continue;
-      this.integrator.integrate(body, dt);
-      this.integrator.ground(body, World.groundY);
+    this.runPhysics(dt);
+    if (!this.settling) {
+      this.processDamageQueue();
+      this.removeFallen();
     }
-    this.detectDamage(flying);
-    this.processDamageQueue();
-    this.resolvePairs(flying);
     if (flying) {
       this.checkCrownDisplacement();
       if (this.state === 'FLYING') this.checkShotResolution(dt);
     }
   };
-  SiegeWorld.prototype.detectDamage = function (flying) {
-    this.pendingDamage = Object.create(null);
-    var bodies = this.bodies;
-    var n = bodies.length;
-    for (var i = 0; i < n; i++) {
-      var a = bodies[i];
-      if (!a.alive) continue;
-      for (var j = i + 1; j < n; j++) {
-        var b = bodies[j];
-        if (!a.alive || !b.alive) continue;
-        if ((a.isProjectile || b.isProjectile) && !flying) continue;
-        var contact = this.collision.contact(a, b);
-        if (contact) this.recordDamage(a, b, contact.closingSpeed);
-      }
+  // After a round ends, the pieces keep moving and settle for endSettle seconds so nothing freezes
+  // in mid-air. No damage, score or state changes happen.
+  SiegeWorld.prototype.settleStep = function (dt) {
+    if (!(this.settleLeft > 0)) return;
+    this.settleLeft -= dt;
+    this.simTime += dt;
+    this.runPhysics(dt);
+  };
+  // Blocks that fall off either end of the ground count as knocked out.
+  SiegeWorld.prototype.removeFallen = function () {
+    for (var i = 0; i < this.bodies.length; i++) {
+      var body = this.bodies[i];
+      if (body.alive && !body.isProjectile && body.y > World.height + 150) this.destroyBody(body, 'fall');
     }
   };
-  SiegeWorld.prototype.resolvePairs = function (flying) {
-    var bodies = this.bodies;
-    var n = bodies.length;
-    var iter, i, j, a, b, contact, body;
-    for (iter = 0; iter < this.config.solverIterations; iter++) {
-      for (i = 0; i < n; i++) {
-        a = bodies[i];
-        for (j = i + 1; j < n; j++) {
-          b = bodies[j];
-          if (!a.alive || !b.alive) continue;
-          if ((a.isProjectile || b.isProjectile) && !flying) continue;
-          contact = this.collision.contact(a, b);
-          if (!contact) continue;
-          this.collision.resolve(a, b, contact);
-        }
-      }
-      for (i = 0; i < n; i++) {
-        body = bodies[i];
-        if (body.alive && !(body.isProjectile && !flying)) {
-          this.integrator.groundClamp(body, World.groundY);
-        }
-      }
-    }
-  };
-  SiegeWorld.prototype.recordDamage = function (a, b, closingSpeed) {
+  SiegeWorld.prototype.recordDamage = function (a, b, closingSpeed, x, y) {
     if (!(closingSpeed > this.config.damageMinSpeed)) return;
-    var key = a.id < b.id ? a.id + '|' + b.id : b.id + '|' + a.id;
+    var ida = a ? a.id : 'ground', idb = b ? b.id : 'ground';
+    var key = ida < idb ? ida + '|' + idb : idb + '|' + ida;
     var existing = this.pendingDamage[key];
     if (!existing || closingSpeed > existing.closingSpeed) {
-      this.pendingDamage[key] = { a: a, b: b, closingSpeed: closingSpeed };
+      this.pendingDamage[key] = { a: a, b: b, closingSpeed: closingSpeed, x: x, y: y };
     }
   };
   SiegeWorld.prototype.processDamageQueue = function () {
@@ -623,12 +556,21 @@
       this.applyImpactDamage(entry.a, entry.b, entry.closingSpeed);
     }
   };
+  // Damage grows with impact speed and with how heavy the other thing is (the ground counts as
+  // the block's own weight), scaled by the material's toughness.
   SiegeWorld.prototype.applyImpactDamage = function (a, b, closingSpeed) {
     var cfg = this.config;
     var excess = closingSpeed - cfg.damageBase;
     if (!(excess > 0)) return;
-    if (!a.isProjectile) this.applyDamage(a, excess * cfg.damageScale * Math.min(b.mass, 5), 'impact');
-    if (!b.isProjectile) this.applyDamage(b, excess * cfg.damageScale * Math.min(a.mass, 5), 'impact');
+    var cap = cfg.maxHitWeight;
+    if (a && !a.isProjectile) {
+      var wa = b ? b.mass : a.mass;
+      this.applyDamage(a, excess * cfg.damageScale * Math.min(wa, cap) * Materials[a.material].toughness, 'impact');
+    }
+    if (b && !b.isProjectile) {
+      var wb = a ? a.mass : b.mass;
+      this.applyDamage(b, excess * cfg.damageScale * Math.min(wb, cap) * Materials[b.material].toughness, 'impact');
+    }
   };
   SiegeWorld.prototype.applyDamage = function (body, damage, cause) {
     if (!body || !body.alive || body.isProjectile) return false;
@@ -659,6 +601,7 @@
     if (!body.alive) return;
     body.alive = false;
     body.hp = 0;
+    this.removePhysicsBody(body);
     var isCrown = body.material === 'crown';
     var points = 0;
     if (isCrown) {
@@ -677,11 +620,18 @@
       material: body.material,
       x: body.x,
       y: body.y,
+      angle: body.angle,
+      hw: body.hw,
+      hh: body.hh,
+      vx: body.vx,
+      vy: body.vy,
       points: points,
       cause: cause
     });
     if (body.material === 'powder') this.detonate(body);
   };
+  // A barrel blast pushes nearby blocks away and slightly upward. The push is applied above each
+  // block's centre, so tall pieces are tipped over rather than just slid.
   SiegeWorld.prototype.detonate = function (body) {
     if (body.exploded) return;
     body.exploded = true;
@@ -690,20 +640,21 @@
     var cfg = this.config;
     for (var i = 0; i < this.bodies.length; i++) {
       var other = this.bodies[i];
-      if (other === body || !other.alive || other.isProjectile) continue;
+      if (other === body || !other.alive || other.isProjectile || !other.pb) continue;
       var dx = other.x - body.x;
       var dy = other.y - body.y;
       var d = Math.hypot(dx, dy);
       if (d >= cfg.blastRadius) continue;
       var falloff = 1 - d / cfg.blastRadius;
-      var inv = 1 / Math.max(other.mass, 1);
       var nx = 0, ny = -1;
       if (d > 0.001) {
         nx = dx / d;
         ny = dy / d;
       }
-      other.vx += nx * cfg.blastImpulse * falloff * inv;
-      other.vy += (ny * cfg.blastImpulse * falloff - cfg.blastLift * falloff) * inv;
+      var j = cfg.blastImpulse * falloff;
+      var c = other.pb.getWorldCenter();
+      var at = v2(c.x, c.y - other.hh * 0.5 / SCALE);
+      other.pb.applyLinearImpulse(v2(nx * j, ny * j - cfg.blastLift * falloff), at, true);
       this.applyDamage(other, cfg.blastDamage * falloff, 'blast');
     }
   };
@@ -722,6 +673,7 @@
   SiegeWorld.prototype.winRound = function () {
     if (this.isTerminal()) return;
     this.state = 'WON';
+    this.settleLeft = this.config.endSettle;
     this.score += this.config.scoreUnusedShot * this.shots;
     this.emit({
       type: 'win',
@@ -733,19 +685,20 @@
   SiegeWorld.prototype.loseRound = function () {
     if (this.isTerminal()) return;
     this.state = 'LOST';
+    this.settleLeft = this.config.endSettle;
     this.emit({ type: 'lose', level: this.level, score: this.score });
   };
   SiegeWorld.prototype.checkShotResolution = function (dt) {
     var cfg = this.config;
     var p = this.projectile;
     var gone = p.x < -60 || p.x > World.width + 60 || p.y > World.height + 60;
+    if (gone && p.pb) this.removePhysicsBody(p);
     var castleQuiet = true;
-    var i, body, speed;
+    var i, body;
     for (i = 0; i < this.bodies.length; i++) {
       body = this.bodies[i];
       if (!body.alive || body.isProjectile) continue;
-      speed = Math.hypot(body.vx, body.vy);
-      if (speed > cfg.restSpeed) {
+      if (Math.hypot(body.vx, body.vy) > cfg.restSpeed || Math.abs(body.av) > cfg.restSpin) {
         castleQuiet = false;
         break;
       }
@@ -772,10 +725,13 @@
   };
   SiegeWorld.prototype.resetProjectile = function () {
     var p = this.projectile;
+    this.removePhysicsBody(p);
     p.x = Sling.x;
     p.y = Sling.y;
     p.vx = 0;
     p.vy = 0;
+    p.angle = 0;
+    p.av = 0;
     p.alive = true;
     p.grounded = false;
   };
@@ -799,12 +755,17 @@
     this.flightTime = 0;
     this.quietTimer = 0;
     var p = this.projectile;
+    this.removePhysicsBody(p);
     p.x = Sling.x + mx;
     p.y = Sling.y + my;
     p.vx = -mx * cfg.pullVelocity;
     p.vy = -my * cfg.pullVelocity;
+    p.angle = 0;
+    p.av = 0;
     p.alive = true;
     p.grounded = false;
+    var pb = this.addPhysicsBody(p);
+    pb.setLinearVelocity(v2(p.vx / SCALE, p.vy / SCALE));
     this.emit({ type: 'launch', x: p.x, y: p.y, vx: p.vx, vy: p.vy });
     return true;
   };
@@ -833,10 +794,12 @@
           material: b.material,
           x: b.x,
           y: b.y,
+          angle: b.angle,
           hw: b.hw,
           hh: b.hh,
           vx: b.vx,
           vy: b.vy,
+          av: b.av,
           hp: b.hp,
           maxHp: b.maxHp,
           alive: b.alive,
@@ -848,6 +811,7 @@
 
   global.FeltSiegeCore = {
     version: VERSION,
+    SCALE: SCALE,
     World: World,
     Sling: Sling,
     BoulderSpec: BoulderSpec,
@@ -857,8 +821,6 @@
     createBody: createBody,
     pullFromAim: pullFromAim,
     DragBlock: DragBlock,
-    PhysicsIntegratorBlock: PhysicsIntegratorBlock,
-    CollisionBlock: CollisionBlock,
     TrajectoryPredictorBlock: TrajectoryPredictorBlock,
     SessionStorageBlock: SessionStorageBlock,
     FixedStepClockBlock: FixedStepClockBlock,

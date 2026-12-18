@@ -16,7 +16,9 @@ const sandbox = { console };
 sandbox.window = sandbox;
 sandbox.self = sandbox;
 vm.createContext(sandbox);
+vm.runInContext(extractScript('planck-physics'), sandbox, { filename: 'planck.min.js' });
 vm.runInContext(extractScript('felt-siege-core'), sandbox, { filename: 'felt-siege-core.js' });
+const V = (x, y) => sandbox.planck.Vec2(x, y);
 
 const Core = sandbox.FeltSiegeCore;
 if (!Core) {
@@ -97,13 +99,31 @@ function samePositions(a, b, epsilon) {
   return true;
 }
 
-function makeBox(id, x, y, hw, hh, mass) {
-  return {
-    id, x, y, hw, hh,
-    vx: 0, vy: 0,
-    mass, invMass: 1 / mass,
-    alive: true, isProjectile: false, radius: 0, grounded: false
-  };
+// Moves a live body to a new place (in pixels) inside the physics engine.
+function place(body, x, y, vx, vy) {
+  const S = Core.SCALE;
+  body.pb.setTransform(V(x / S, y / S), body.pb.getAngle());
+  body.pb.setLinearVelocity(V((vx || 0) / S, (vy || 0) / S));
+  body.pb.setAwake(true);
+  body.x = x; body.y = y; body.vx = vx || 0; body.vy = vy || 0;
+}
+
+// Runs a one-off test layout through the real reset path, then removes it again.
+function withLevel(blocks, fn) {
+  Core.Levels.push({ name: 'test layout', blocks });
+  try {
+    const world = new Core.SiegeWorld();
+    world.reset(Core.Levels.length - 1);
+    return fn(world);
+  } finally {
+    Core.Levels.pop();
+  }
+}
+
+// Launches, then sends the boulder at (x, y) with the given velocity, as if it had flown there.
+function throwAt(world, x, y, vx, vy) {
+  assert(world.launch(Core.pullFromAim(45, 50)), 'launch rejected');
+  place(world.projectile, x, y, vx, vy);
 }
 
 const STABILITY_SECONDS = 30;
@@ -118,16 +138,19 @@ for (let level = 0; level < Core.Levels.length; level++) {
   });
 }
 
+const WINNING_SHOTS = [[20, 80], [15, 80], [15, 80]];
 for (let level = 0; level < Core.Levels.length; level++) {
-  check('playability: ' + Core.Levels[level].name + ' wins at 10deg/80%', () => {
+  const [a, p] = WINNING_SHOTS[level];
+  check('playability: ' + Core.Levels[level].name + ' wins first shot at ' + a + 'deg/' + p + '%', () => {
     const world = freshWorld(level);
-    assert(playToWin(world, 10, 80), 'level did not reach WON within 15 s (state ' + world.state + ')');
+    assert(playToWin(world, a, p), 'level did not reach WON within 15 s (state ' + world.state + ')');
   });
 }
 
 check('explosion chain: grand fortress produces two explosions', () => {
   const world = freshWorld(2);
-  assert(playToWin(world, 10, 80), 'level 3 did not reach WON (state ' + world.state + ')');
+  assert(launchAim(world, 5, 90), 'launch rejected');
+  advanceUntil(world, 15, () => world.state !== 'FLYING');
   assert(world.explosionCount >= 2, 'expected two explosions, saw ' + world.explosionCount);
 });
 
@@ -142,15 +165,18 @@ check('round handling: three misses lose the attempt', () => {
   assert(world.state === 'LOST', 'expected LOST after three misses, saw ' + world.state);
 });
 
-check('round handling: win freezes simulation and score', () => {
+check('round handling: after a win the pieces settle, then stop; score and state are fixed', () => {
   const world = freshWorld(0);
-  assert(playToWin(world, 10, 80), 'did not win');
+  assert(playToWin(world, 20, 80), 'did not win');
   const score = world.score;
-  const frozen = positions(world);
-  advance(world, 3);
+  world.drain();
+  advance(world, Core.Defaults.endSettle + 0.5);
   assert(world.state === 'WON', 'state changed after win');
   assert(world.score === score, 'score changed after win');
-  assert(samePositions(frozen, positions(world), 0.001), 'bodies moved after win');
+  assert(!world.drain().some((e) => e.type === 'hit' || e.type === 'destroy'), 'damage after win');
+  const stopped = positions(world);
+  advance(world, 3);
+  assert(samePositions(stopped, positions(world), 0.001), 'bodies moved after settling time');
 });
 
 check('round handling: loss freezes simulation', () => {
@@ -161,15 +187,16 @@ check('round handling: loss freezes simulation', () => {
   }
   assert(world.state === 'LOST', 'expected LOST');
   const score = world.score;
-  const frozen = positions(world);
-  advance(world, 3);
+  advance(world, Core.Defaults.endSettle + 0.5);
   assert(world.state === 'LOST' && world.score === score, 'state mutated after loss');
-  assert(samePositions(frozen, positions(world), 0.001), 'bodies moved after loss');
+  const stopped = positions(world);
+  advance(world, 3);
+  assert(samePositions(stopped, positions(world), 0.001), 'bodies moved after settling time');
 });
 
 check('round handling: reset clears attempt state', () => {
   const world = freshWorld(0);
-  assert(playToWin(world, 10, 80), 'did not win');
+  assert(playToWin(world, 20, 80), 'did not win');
   assert(world.score > 0, 'expected points before reset');
   world.drain();
   world.reset(0);
@@ -221,6 +248,12 @@ check('prediction: matches free-flight integration sample for sample', () => {
   assert(Math.abs(world.projectile.x - (Core.Sling.x + pull.x)) < 1e-9 &&
     Math.abs(world.projectile.y - (Core.Sling.y + pull.y)) < 1e-9,
     'shot start differs from prediction start');
+  // the real flight in the physics engine follows the dotted guide until it reaches the castle
+  for (let i = 0; i < 40; i++) {
+    world.step(Core.Defaults.fixedDt);
+    assert(Math.abs(world.projectile.x - points[i].x) < 0.05 && Math.abs(world.projectile.y - points[i].y) < 0.05,
+      'real flight leaves the guide at step ' + i);
+  }
 });
 
 check('timing: 30/60/144 Hz driving yields identical state', () => {
@@ -289,51 +322,88 @@ check('input core: cancellation and tiny pulls never fire', () => {
   assert(pull && Math.hypot(pull.x, pull.y) > Core.Defaults.minPull, 'valid pull lost');
 });
 
-check('physics: impulse transfer is mass-dependent', () => {
-  const collision = new Core.CollisionBlock();
-  function hitWith(moverMass) {
-    const mover = makeBox('mover', 0, 0, 10, 10, moverMass);
-    mover.vx = 200;
-    const target = makeBox('target', 19, 0, 10, 10, 1);
-    const contact = collision.contact(mover, target);
-    assert(contact, 'contact not found');
-    collision.resolve(mover, target, contact);
-    return target.vx;
-  }
-  const light = hitWith(1);
-  const heavy = hitWith(11);
-  assert(heavy > light + 20,
-    'expected heavier mover to transfer more velocity: light ' + light + ', heavy ' + heavy);
+check('physics: a tall tower hit low topples over', () => {
+  withLevel([{ id: 'tower', material: 'timber', x: 800, y: 445, w: 24, h: 150 }], (world) => {
+    const tower = world.bodies.find((b) => b.id === 'tower');
+    throwAt(world, 760, 500, 520, 0);
+    let maxTilt = 0;
+    for (let i = 0; i < 240; i++) { world.step(1 / 60); if (tower.alive) maxTilt = Math.max(maxTilt, Math.abs(tower.angle)); }
+    assert(tower.alive, 'tower broke instead of toppling');
+    assert(maxTilt > 1.2, 'tower tilted only ' + (maxTilt * 57.3).toFixed(0) + ' degrees');
+    assert(tower.y > 480, 'tower did not end up lying down (centre at ' + tower.y.toFixed(0) + ')');
+  });
 });
 
-check('physics: embedded circle yields a valid separating normal', () => {
-  const collision = new Core.CollisionBlock();
-  const circle = makeBox('circle', 500, 300, 18, 18, 5);
-  circle.isProjectile = true;
-  circle.radius = 18;
-  const box = makeBox('box', 500, 300, 30, 30, 11);
-  let contact = collision.contact(circle, box);
-  assert(contact, 'embedded circle produced no contact');
-  const normalLength = Math.hypot(contact.nx, contact.ny);
-  assert(Math.abs(normalLength - 1) < 1e-9, 'normal not unit length');
-  assert(contact.pen > 0, 'penetration not positive');
-  for (let i = 0; i < Core.Defaults.solverIterations; i++) {
-    contact = collision.contact(circle, box);
-    if (!contact) break;
-    collision.resolve(circle, box, contact);
+check('physics: blocks stacked on a toppling post fall with it', () => {
+  const world = freshWorld(0);
+  const roof = world.bodies.find((b) => b.id === 'roof');
+  const startY = roof.y;
+  throwAt(world, 830, 505, 650, 0);   // low into the right-hand post, from inside the fort
+  advance(world, 3);
+  assert(!roof.alive || roof.y > startY + 30 || Math.abs(roof.angle) > 0.3, 'roof stayed up');
+});
+
+check('materials: the same hit shatters glass, hurts and shoves wood, and barely marks stone', () => {
+  const results = {};
+  for (const material of ['glass', 'timber', 'stone']) {
+    withLevel([{ id: 'block', material, x: 800, y: 475, w: 24, h: 90 }], (world) => {
+      const block = world.bodies.find((b) => b.id === 'block');
+      throwAt(world, 770, 470, 300, 0);
+      advance(world, 3);
+      results[material] = { alive: block.alive, moved: Math.abs(block.x - 800), hp: Math.max(0, block.hp) / block.maxHp };
+    });
   }
-  const after = collision.contact(circle, box);
-  assert(!after || after.pen < 1,
-    'bodies still deeply embedded after resolve (pen ' + (after && after.pen) + ')');
+  const r = JSON.stringify(results);
+  assert(!results.glass.alive, 'glass survived: ' + r);
+  assert(results.timber.alive && results.timber.hp < 0.7, 'wood not hurt enough: ' + r);
+  assert(results.stone.alive && results.stone.hp > 0.9, 'stone hurt too much: ' + r);
+  assert(results.timber.moved > results.stone.moved + 15, 'wood not shoved further than stone: ' + r);
+});
+
+check('materials: a fast boulder breaks wood but stone takes far less damage', () => {
+  const damage = {};
+  for (const material of ['timber', 'stone']) {
+    withLevel([{ id: 'block', material, x: 800, y: 475, w: 24, h: 90 }], (world) => {
+      const block = world.bodies.find((b) => b.id === 'block');
+      throwAt(world, 770, 470, 950, 0);
+      advance(world, 1);
+      damage[material] = 1 - Math.max(0, block.hp) / block.maxHp;
+    });
+  }
+  assert(damage.timber >= 1, 'wood survived a full-power hit: ' + damage.timber);
+  assert(damage.stone < 0.5, 'stone lost ' + Math.round(damage.stone * 100) + '% from one hit');
+});
+
+check('materials: stone is much heavier than wood of the same size', () => {
+  const t = Core.createBody({ material: 'timber', x: 0, y: 0, w: 24, h: 90 });
+  const s = Core.createBody({ material: 'stone', x: 0, y: 0, w: 24, h: 90 });
+  assert(s.mass > t.mass * 3, 'stone ' + s.mass + ' vs wood ' + t.mass);
+});
+
+check('physics: identical inputs give identical results', () => {
+  const run = () => { const w = freshWorld(2); launchAim(w, 15, 80); advance(w, 4); return JSON.stringify(positions(w)); };
+  assert(run() === run(), 'two identical runs differ');
+});
+
+check('physics: a block that falls off the ground counts as knocked out', () => {
+  withLevel([{ id: 'edge', material: 'timber', x: 800, y: 475, w: 24, h: 90 }], (world) => {
+    const block = world.bodies.find((b) => b.id === 'edge');
+    assert(world.launch(Core.pullFromAim(45, 50)), 'launch rejected');
+    place(block, 3000, 200, 0, 0);
+    world.drain();
+    advance(world, 2);
+    assert(!block.alive, 'block still alive after falling away');
+    assert(world.drain().some((e) => e.type === 'destroy' && e.cause === 'fall'), 'no fall event');
+  });
 });
 
 check('objectives: displaced crown wins only after a launch', () => {
   const world = freshWorld(0);
-  world.crown.x += 100;
+  place(world.crown, world.crown.x + 100, world.crown.y);
   advance(world, 1);
   assert(world.state === 'READY', 'crown displacement won before any launch');
   assert(launchAim(world, 80, 20), 'launch rejected');
-  world.crown.x += 50;
+  place(world.crown, world.crown.x + 50, world.crown.y);
   assert(advanceUntil(world, 2, () => world.state === 'WON'), 'displaced crown did not win');
 });
 
@@ -371,11 +441,7 @@ check('recovery: boulder resting on the castle resolves without the timeout', ()
   const p = world.projectile;
   const roof = world.bodies.find((b) => b.id === 'roof');
   assert(roof && roof.alive, 'roof missing');
-  p.x = roof.x;
-  p.y = roof.y - roof.hh - p.radius - 1;
-  p.vx = 0;
-  p.vy = 0;
-  p.grounded = false;
+  place(p, roof.x - 50, roof.y - roof.hh - p.radius - 1, 0, 0);   // beside the crown, not on it
   advance(world, 2.5);
   assert(world.state !== 'FLYING',
     'shot still flying with boulder resting on the castle: state ' + world.state);

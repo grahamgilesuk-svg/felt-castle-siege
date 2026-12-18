@@ -59,7 +59,7 @@ async function main() {
 
   try {
     await desktop.click('#angle-slider');
-    await desktop.fill('#angle-slider', '10');
+    await desktop.fill('#angle-slider', '20');
     await desktop.dispatchEvent('#angle-slider', 'input');
     await desktop.fill('#power-slider', '80');
     await desktop.dispatchEvent('#power-slider', 'input');
