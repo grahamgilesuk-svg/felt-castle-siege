@@ -27,6 +27,7 @@
     function jobDel(id) { ldel(PJOB + id); delete memJobs[id]; }
     function stateOf(note) {                                   // what a change record holds: no picture bytes, no screen-only fields
       var s = {}; Object.keys(note).forEach(function (k) { if (k !== 'picture' && k !== 'revision' && k.indexOf('__') !== 0 && note[k] !== undefined) s[k] = note[k]; });
+      if (note.picture && !s.pictureHash) s.pictureHash = fnv(note.picture);
       return JSON.parse(JSON.stringify(s));
     }
     var last = null, health = { withheld: [], held: [], deleted: [], conflicts: 0, faults: [], incomplete: false, legacyWaiting: 0, moveProblem: '' };
@@ -38,7 +39,7 @@
         Object.keys(st.notes).forEach(function (id) {
           var v = st.notes[id];
           if (v.status === 'withheld' || v.status === 'removing') health.withheld.push({ id: id, why: v.reasons.join('; ') });
-          v.held.forEach(function (h) { health.held.push({ note: id, change: h.id, why: h.why }); });
+          v.held.forEach(function (h) { health.held.push({ note: id, change: h.id, name: h.name, why: h.why }); });
           if (v.status === 'conflict') health.conflicts++;
           if (v.deleted) health.deleted.push(id);
         });
@@ -48,8 +49,12 @@
     function asNote(v) {
       var n = JSON.parse(JSON.stringify(v.current.state)); n.id = v.id; n.revision = v.current.rev;
       if (v.status === 'conflict') n.__conflict = v.heads.map(function (h) { return { id: h.id, rev: h.rev, at: h.at, by: h.by, state: h.state }; });
+      // What the owner is shown: exactly these changes may be approved for deletion, and only these versions resolved.
+      Object.defineProperty(n, '__seen', { value: v.known.slice(), enumerable: false });
+      Object.defineProperty(n, '__heads', { value: v.heads.map(function (h) { return h.id; }), enumerable: false });
       return n;
     }
+    function fnv(s) { var h1 = 0x811c9dc5, h2 = 0x01000193; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619) >>> 0; h2 = Math.imul(h2 ^ c, 2246822519) >>> 0; } return ('0000000' + h1.toString(16)).slice(-8) + ('0000000' + h2.toString(16)).slice(-8); }
 
     // Moving old-format notes: copied one by one, each confirmed; the old data is never changed or deleted.
     var moving = null;
@@ -57,7 +62,7 @@
       if (!legacy || moving) return moving || Promise.resolve();
       moving = Promise.all([legacy.notes(), legacy.deleted()]).then(function (r) {
         var old = r[0] || [], dead = {}; (r[1] || []).forEach(function (id) { dead[id] = true; });
-        var todo = old.filter(function (n) { return n && n.id && !dead[n.id] && !st.notes[n.id]; });
+        var todo = old.filter(function (n) { var v = n && st.notes[n.id]; return n && n.id && !dead[n.id] && !(v && (v.deleted || v.current)); });
         health.legacyWaiting = todo.length; health.moveProblem = '';
         return todo.reduce(function (c, n) { return c.then(function () { return save(n).then(function () { health.legacyWaiting--; }); }); }, Promise.resolve())
           .catch(function (e) { health.moveProblem = 'Moving notes to the new format stopped (' + (e.code || e.message) + '). The old notes are kept and still shown; it will try again.'; });
@@ -68,7 +73,7 @@
       if (!legacy) return Promise.resolve([]);
       return Promise.all([legacy.notes(), legacy.deleted()]).then(function (r) {
         var dead = {}; (r[1] || []).forEach(function (id) { dead[id] = true; });
-        return (r[0] || []).filter(function (n) { return n && n.id && !dead[n.id] && !st.notes[n.id]; }).map(function (n) { var c = JSON.parse(JSON.stringify(n)); c.__legacy = true; return c; });
+        return (r[0] || []).filter(function (n) { var v = n && st.notes[n.id]; return n && n.id && !dead[n.id] && !(v && (v.deleted || (v.current && v.status !== 'empty'))); }).map(function (n) { var c = JSON.parse(JSON.stringify(n)); c.__legacy = true; return c; });
       }).catch(function () { return []; });
     }
 
@@ -76,19 +81,32 @@
     function list() {
       return read().then(function (st) {
         if (!st.complete) return [];                          // A5: nothing shown until storage can be read completely
+        return legacyDeleted().then(function (dead) {
         var out = [];
-        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if ((v.status === 'ok' || v.status === 'conflict') && v.current) out.push(asNote(v)); });
+        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if (!dead[id] && (v.status === 'ok' || v.status === 'conflict') && v.current) out.push(asNote(v)); });
+        Object.keys(dead).forEach(function (id) { if (health.deleted.indexOf(id) < 0) health.deleted.push(id); });
         return legacyLeft(st).then(function (old) {
           moveLegacy(st);
           out = out.concat(old);
           out.sort(function (x, y) { return x.created < y.created ? 1 : -1; });
           return out;
         });
+        });
       });
     }
-    function viewOf(id) { return read().then(function (st) { return { st: st, v: st.notes[id] }; }); }
+    function legacyDeleted() { return legacy ? Promise.resolve(legacy.deleted()).then(function (l) { var m = {}; (l || []).forEach(function (id) { m[id] = true; }); return m; }, function () { return {}; }) : Promise.resolve({}); }
+    function viewOf(id) { return Promise.all([read(), legacyDeleted()]).then(function (r) { var st = r[0], v = st.notes[id]; if (r[1][id] && (!v || !v.deleted)) v = { id: id, deleted: [{ id: 'old format' }], status: 'deleted', held: [], approvedForCleanup: [], heads: [], known: [], removals: [], changes: v ? v.changes : 0, legacyDeleted: true, real: v || null }; return { st: st, v: v }; }); }
 
     // ---- save: a new note (or a restored one, or a retry). Note first, picture second (A3). ----
+    // A send outcome that isn't "saved" becomes an error the screens understand.
+    function outcomeErr(out) {
+      if (out === 'held: storage incomplete') return err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device');
+      if (out === 'held: note deleted') return err('deleted', 'this note was deleted');
+      if (out === 'held: removal not seen') return err('held', 'This version was made before a detail was removed, so it is kept on this device for review');
+      if (out === 'held: stored history does not check out') return err('withheld', 'This note\'s stored history doesn\'t check out, so nothing was added');
+      if (out === 'conflicting copy') return err('conflicting copy', 'A different copy is stored under the same name; both are kept');
+      return err('temporary', 'not saved: ' + out);
+    }
     function save(note) {
       if (!note || !note.id) return Promise.reject(err('invalid', 'note has no ID'));
       return viewOf(note.id).then(function (r) {
@@ -107,13 +125,13 @@
           return engine.createNote(st, note.id).then(function (c) {
             var p = { ph: c.placeholder, change: { name: c.change.name, text: c.change.text, fp: c.change.fp, body: c.change.body } };
             if (!lput(PREP + note.id, p)) throw err('quota_exceeded', 'This note can\'t be kept on this device');
-            if (hasPic && !jobPut(note.id, { data: note.picture, attempt: 0 })) p.pictureNotKept = true;   // still uploaded from memory; lost only if that fails
+            if (hasPic && !jobPut(note.id, { data: note.picture, change: c.change.body.id })) p.pictureNotKept = true;   // still uploaded from memory; lost only if that fails
             return p;
           });
         })();
         return ready.then(function (p) {
           return engine.sendPlaceholder(p.ph).then(function () { return engine.send(p.change); }).then(function (out) {
-            if (out !== 'saved' && out !== 'already saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
+            if (out !== 'saved' && out !== 'already saved') throw outcomeErr(out);
             ldel(PREP + note.id);
             // The note is saved; the picture carries on. Wait briefly so a quick loss can still be reported before the panel closes (A3).
             var picDone = finishPicture(note.id, p.pictureNotKept).catch(function () { return 'waiting'; });
@@ -129,7 +147,7 @@
         throw mapErr(e);
       });
     }
-    // Contents without the picture bookkeeping, for telling a repeat from a genuinely different version.
+    // Contents without the picture bookkeeping (but with the picture's own fingerprint), to tell a repeat from a different version.
     function content(st) { var c = JSON.parse(JSON.stringify(st)); ['picture', 'pictureId', 'pictureChange', 'pictureStatus', 'pictureStatusUnderlying', 'revision', 'id'].forEach(function (k) { delete c[k]; }); Object.keys(c).forEach(function (k) { if (k.indexOf('__') === 0) delete c[k]; }); return RL.canon(c); }
     function sameAsStored(note) {
       var want = content(stateOf(note));
@@ -137,15 +155,24 @@
         return Promise.all(l.items.filter(function (i) { return i.name.indexOf('chg-' + note.id + '-') === 0; }).map(function (i) { return RL.unseal(i.name, i.text); }));
       }).then(function (recs) { return recs.some(function (r) { return r.ok && content(r.body.state) === want; }); });
     }
-    function saveBranch(note, v) {                            // an independent version: no parent, so it shows as a clash for the owner
-      var key = PREP + note.id + '-b-' + content(stateOf(note)).length;
+    // An independent version from another device or a copy kept elsewhere: no parent, so it shows as a clash.
+    // It claims no knowledge of removals it never saw, so it is held if the note has had a detail removed (I16).
+    function saveBranch(note, v) {
+      var st0 = stateOf(note), key = PREP + note.id + '-b-' + fnv(content(st0));   // one prepared copy per distinct version (I14)
       var prep = lget(key);
-      var ready = prep ? Promise.resolve(prep) : engine.prepareChange(note.id, stateOf(note), { removals: v.removals }).then(function (c) {
-        var p = { name: c.name, text: c.text, fp: c.fp, body: c.body }; lput(key, p); return p;
-      });
+      var ready = prep ? Promise.resolve(prep) : (function () {
+        var st = JSON.parse(JSON.stringify(st0)); st.pictureStatusUnderlying = st.pictureStatus; if (note.picture) st.pictureStatus = 'waiting to upload';
+        return engine.prepareChange(note.id, st, { removals: [] }).then(function (c) {
+          var p = { name: c.name, text: c.text, fp: c.fp, body: c.body }; lput(key, p);
+          if (note.picture) jobPut(note.id + '~' + c.body.id, { data: note.picture, change: c.body.id, note: note.id });
+          return p;
+        });
+      })();
       return ready.then(function (p) { return engine.send(p).then(function (out) {
-        if (out !== 'saved' && out !== 'already saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
-        ldel(key); return { outcome: 'saved as a second version' };
+        if (out !== 'saved' && out !== 'already saved') throw outcomeErr(out);
+        ldel(key);
+        if (note.picture) finishPicture(note.id + '~' + p.body.id).catch(function () {});
+        return { outcome: 'saved as a second version' };
       }); });
     }
     function mapErr(e) {
@@ -153,49 +180,61 @@
       return e;
     }
 
-    // Upload, claim and link: separate recoverable steps (A3, v1.1 section 6).
-    function finishPicture(noteId, notKept) {
-      if (inflight[noteId]) return inflight[noteId];           // one upload per picture at a time in this page
-      var job = jobGet(noteId);
+    // Upload, claim and link: separate recoverable steps (A3, v1.1 section 6). A job belongs to one change.
+    function finishPicture(jobId, notKept) {
+      if (inflight[jobId]) return inflight[jobId];             // one upload per picture at a time in this page
+      var job = jobGet(jobId);
       if (!job) return Promise.resolve('none');
-      if (!pictures) return markPicture(noteId, 'not saved: pictures can\'t be stored here').then(function () { jobDel(noteId); return 'lost'; });
+      var noteId = job.note || jobId;
+      if (!pictures) return markPicture(noteId, job.change, 'not saved: pictures can\'t be stored here').then(function () { jobDel(jobId); return 'lost'; });
       var step = job.pictureId ? Promise.resolve(job.pictureId) : pictures.upload(job.data).then(function (id) {
-        job.pictureId = id; jobPut(noteId, job); return id;     // kept the moment the upload succeeds
+        job.pictureId = id; jobPut(jobId, job); return id;      // kept the moment the upload succeeds
       });
-      var run = linkPicture(noteId, step, notKept);
-      inflight[noteId] = run;
-      return run.then(function (r) { delete inflight[noteId]; return r; }, function (e) { delete inflight[noteId]; throw e; });
+      var run = linkPicture(jobId, noteId, job, step, notKept);
+      inflight[jobId] = run;
+      return run.then(function (r) { delete inflight[jobId]; return r; }, function (e) { delete inflight[jobId]; throw e; });
     }
-    function linkPicture(noteId, step, notKept) {
+    // The link goes onto the one current version that grew from the picture's own change. If the note has
+    // competing versions, linking waits, so a late picture can never settle a clash by itself (I19).
+    function linkTarget(v, changeId) {
+      if (!v || v.status !== 'ok' || !v.current) return null;
+      var h = v.current; if (h.id === changeId) return h;
+      return descends(v, h.id, changeId) ? h : null;
+    }
+    function descends(v, fromId, ancestorId) { return (v.ancestors && v.ancestors[fromId] || {})[ancestorId] === true; }
+    function linkPicture(jobId, noteId, job, step, notKept) {
       return step.then(function (pid) {
         return viewOf(noteId).then(function (r) {
           var v = r.v;
-          if (!v || v.deleted) { jobDel(noteId); return 'deleted'; }
+          if (!v || v.deleted) { jobDel(jobId); return 'deleted'; }
           if (!v.current) throw err('temporary', 'note not readable yet');
-          return engine.claimPicture(noteId, v.current.id, pid).then(function () {
-            if (v.current.state.pictureId) { jobDel(noteId); return 'already linked'; }   // a late result never replaces a good link
-            var st = JSON.parse(JSON.stringify(v.current.state));
-            st.pictureId = pid; st.pictureChange = v.current.id; st.pictureStatus = st.pictureStatusUnderlying || 'captured'; delete st.pictureStatusUnderlying;
-            return engine.prepareChange(noteId, st, v).then(function (p) { return engine.send(p); }).then(function (out) {
-              if (out !== 'saved' && out !== 'already saved') throw err('temporary', 'picture link not saved: ' + out);
-              jobDel(noteId); return 'stored';
+          return engine.claimPicture(noteId, job.change || v.current.id, pid).then(function () {
+            var target = linkTarget(v, job.change || v.current.id);
+            if (!target) return 'waiting';                       // competing versions: the claim is kept, the link waits
+            if (target.state.pictureId) { jobDel(jobId); return 'already linked'; }   // a late result never replaces a good link
+            var st = JSON.parse(JSON.stringify(target.state));
+            st.pictureId = pid; st.pictureChange = job.change || target.id; st.pictureStatus = st.pictureStatusUnderlying || 'captured'; delete st.pictureStatusUnderlying;
+            return engine.prepareChange(noteId, st, { heads: [target], removals: v.removals }).then(function (p) { return engine.send(p); }).then(function (out) {
+              if (out !== 'saved' && out !== 'already saved') throw outcomeErr(out);
+              jobDel(jobId); return 'stored';
             });
           });
         });
       }, function (e) {
         if (isTemporary(e) && !notKept) return 'waiting';
-        var job = jobGet(noteId);
-        if (notKept || !job) { jobDel(noteId); return markPicture(noteId, 'failed: picture lost (it couldn\'t be uploaded or kept on this device)').then(function () { return 'lost'; }); }
+        var j = jobGet(jobId);
+        if (notKept || !j) { jobDel(jobId); return markPicture(noteId, job.change, 'failed: picture lost (it couldn\'t be uploaded or kept on this device)').then(function () { return 'lost'; }); }
         // Refused: the copy is kept and tried once more at each start; the note records the failure meanwhile.
-        var first = !job.failed; job.failed = (e && e.code) || 'error'; job.pictureId = undefined; jobPut(noteId, job);
-        return (first ? markPicture(noteId, 'failed: upload (' + job.failed + '); the picture is kept on this device and will be tried again') : Promise.resolve()).then(function () { return 'refused, kept'; });
+        var first = !j.failed; j.failed = (e && e.code) || 'error'; j.pictureId = undefined; jobPut(jobId, j);
+        return (first ? markPicture(noteId, job.change, 'failed: upload (' + j.failed + '); the picture is kept on this device and will be tried again') : Promise.resolve()).then(function () { return 'refused, kept'; });
       });
     }
-    function markPicture(noteId, status) {                    // a separate change recording the loss, with its own revision
+    function markPicture(noteId, changeId, status) {            // a separate change recording the loss, on the picture's own line of versions
       return viewOf(noteId).then(function (r) {
-        var v = r.v; if (!v || !v.current || v.current.state.pictureId) return;
-        var st = JSON.parse(JSON.stringify(v.current.state)); st.pictureStatus = status; delete st.pictureStatusUnderlying;
-        return engine.prepareChange(noteId, st, v).then(function (p) { return engine.send(p); });
+        var v = r.v, target = linkTarget(v, changeId || (v && v.current && v.current.id));
+        if (!target || target.state.pictureId) return;
+        var st = JSON.parse(JSON.stringify(target.state)); st.pictureStatus = status; delete st.pictureStatusUnderlying;
+        return engine.prepareChange(noteId, st, { heads: [target], removals: v.removals }).then(function (p) { return engine.send(p); });
       });
     }
     function isTemporary(e) { var c = e && e.code; return ['temporary', 'timeout', 'unavailable', 'resource_exhausted', 'store_unavailable', 'rate_limited', 'upstream_error'].indexOf(c) >= 0; }
@@ -211,31 +250,37 @@
         if (v.status !== 'ok') throw err('withheld', 'This note can\'t be changed until its stored history checks out.');
         var fresh = asNote(v);
         var bad = check && check(fresh); if (bad) throw bad;
-        if ((note.revision || 1) !== v.current.rev) throw err('changed elsewhere', 'this note was changed elsewhere, so your change wasn\'t saved');
+        if ((note.revision || 1) !== v.current.rev || (note.__heads && note.__heads.join() !== v.current.id)) throw err('changed elsewhere', 'this note was changed elsewhere, so your change wasn\'t saved');
         var st = JSON.parse(JSON.stringify(v.current.state)); for (var k in fields) st[k] = fields[k];
         return engine.prepareChange(note.id, st, v).then(function (p) { return engine.send(p); }).then(function (out) {
-          if (out !== 'saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
+          if (out !== 'saved') throw outcomeErr(out);
           var n = JSON.parse(JSON.stringify(st)); n.id = note.id; n.revision = v.current.rev + 1; return n;
         });
       }).catch(function (e) { throw mapErr(e); });
     }
-    function keepVersion(note, headId) {                     // the owner resolves a conflict (v1.1 section 1)
+    // The owner resolves a clash between exactly the versions shown (I15): if another version has
+    // arrived since, nothing is saved and the owner is asked to look again.
+    function keepVersion(note, headId) {
       return viewOf(note.id).then(function (r) {
         var v = r.v; if (!v || v.status !== 'conflict') throw err('no conflict', 'This note no longer has two versions.');
+        var shown = (note.__heads || (note.__conflict || []).map(function (c) { return c.id; })).slice().sort().join();
+        if (v.heads.map(function (x) { return x.id; }).sort().join() !== shown) throw err('changed elsewhere', 'Another version of this note has arrived since you looked. Open it again to see all versions.');
         var h = v.heads.filter(function (x) { return x.id === headId; })[0]; if (!h) throw err('changed elsewhere', 'That version is no longer current.');
         var st = JSON.parse(JSON.stringify(h.state));
         st.history = (st.history || []).concat([{ date: new Date().toISOString(), who: 'Owner', field: 'version', action: 'chose this version when the note was changed in two places' }]);
-        return engine.resolveConflict(v, headId, st).then(function (p) { return engine.send(p); });
+        return engine.resolveConflict(v, headId, st).then(function (p) { return engine.send(p); }).then(function (out) { if (out !== 'saved') throw outcomeErr(out); return out; });
       });
     }
 
-    // ---- remove: deletion of the exact changes the owner saw (A1), then clean-up ----
+    // ---- remove: deletion of exactly the changes the owner saw (A1, I02), then clean-up ----
     function remove(note) {
       if (note && note.__legacy) return Promise.reject(err('moving', 'This note is still being moved to the new format. Try again in a moment.'));
       return viewOf(note.id).then(function (r) {
         var v = r.v;
-        if (!v) { ldel(PREP + note.id); jobDel(note.id); return { outcome: 'deleted' }; }   // only ever waited on this device
-        return (v.deleted ? Promise.resolve() : engine.deleteNote(v)).then(function () {
+        if (v && v.legacyDeleted) { ldel(PREP + note.id); jobDel(note.id); return { outcome: 'deleted' }; }
+        var seen = note.__seen || [];                          // only what this screen showed; a note never shown approves nothing
+        // Even with nothing stored yet, a deletion record closes the note, so a save still on its way can't bring it back (I08b).
+        return (v && v.deleted ? Promise.resolve() : engine.deleteNote({ id: note.id, known: seen })).then(function () {
           ldel(PREP + note.id); jobDel(note.id);
           return tidyDeleted(note.id);
         });
@@ -244,33 +289,52 @@
     function tidyDeleted(noteId) {
       return read().then(function (st) {
         var v = st.notes[noteId]; if (!v || !v.deleted) return { outcome: 'deleted' };
-        var approved = {}; v.approvedForCleanup.forEach(function (id) { approved[id] = true; });
-        var keepPics = {}, dropPics = {};
-        return records.list().then(function (l) {                 // pictures used only by approved changes may go; held ones keep theirs
-          return Promise.all(l.items.filter(function (i) { return i.name.indexOf('chg-' + noteId + '-') === 0; }).map(function (i) { return RL.unseal(i.name, i.text); }));
-        }).then(function (recs) {
-          recs.forEach(function (rr) { if (!rr.ok || !rr.body.state || !rr.body.state.pictureId) return; (approved[rr.body.id] ? dropPics : keepPics)[rr.body.state.pictureId] = true; });
-          st.claims.forEach(function (c) { if (c.note === noteId) (approved[c.change] ? dropPics : keepPics)[c.picture] = true; });
-          return engine.cleanup(noteId);
-        }).then(function (cu) {
-          var pics = Object.keys(dropPics).filter(function (p) { return !keepPics[p]; }), left = cu.left;
-          if (!pictures) return { cu: cu, picsLeft: pics.length, left: left };
-          var failed = 0;
-          return pics.reduce(function (c, p) { return c.then(function () { return pictures.remove(p).then(function () { return records.list(); }).then(function (l) {
-            return Promise.all(l.items.filter(function (i) { return i.name.indexOf('pic-') === 0 && i.name.slice(-p.length - 1) === '-' + p; }).map(function (i) { return records.del(i.name); }));
-          }, function () { failed++; }); }); }, Promise.resolve()).then(function () { return { cu: cu, picsLeft: failed, left: left }; });
+        return engine.cleanup(noteId).then(function (cu) {
+          return read().then(function (st2) {
+            var v2 = st2.notes[noteId] || v, approved = v.approvedIds || {};
+            // Pictures used only by approved changes of this note; anything used elsewhere, or by a held change, stays (I09, I10).
+            var drop = {};
+            Object.keys(v.usedPictures || {}).forEach(function (p) { if (v.usedPictures[p].every(function (id) { return approved[id]; })) drop[p] = true; });
+            st.claims.forEach(function (c) { if (c.note === noteId && approved[c.change]) drop[c.picture] = true; });
+            Object.keys(st2.notes).forEach(function (n) { var o = st2.notes[n]; Object.keys(o.usedPictures || {}).forEach(function (p) { if (o.usedPictures[p].some(function (id) { return n !== noteId || !approved[id]; })) delete drop[p]; }); });
+            var pics = Object.keys(drop);
+            if (!pictures || !pics.length) return { cu: cu, picsLeft: pictures ? 0 : pics.length };
+            var left = 0, lost = [];
+            return pics.reduce(function (c, p) { return c.then(function () {
+              return stillUnused(p, noteId, approved).then(function (free) {
+                if (!free) return;                               // a new reference appeared: the picture stays
+                return pictures.remove(p).then(function () { return pictures.list(); }).then(function (ids) {
+                  if (ids.indexOf(p) >= 0) { left++; return; }   // "removed" is believed only when the picture is really gone (I11)
+                  // Checked once more afterwards: this storage can't check and delete in one step, so a reference added by a
+                  // writer outside the kit at that instant is reported, not hidden (I09; stated as unsupported).
+                  return stillUnused(p, noteId, approved).then(function (stillFree) {
+                    if (!stillFree) { lost.push(p); health.faults.push({ name: p, why: 'a picture was removed at the moment another record started using it' }); return; }
+                    return records.list().then(function (l) { return Promise.all(l.items.filter(function (i) { return i.name.indexOf('pic-') === 0 && i.name.slice(-p.length - 1) === '-' + p; }).map(function (i) { return records.del(i.name); })); });
+                  });
+                }, function () { left++; });
+              });
+            }); }, Promise.resolve()).then(function () { return { cu: cu, picsLeft: left, lost: lost }; });
+          });
         }).then(function (res) {
-          if (res.cu.refused) throw err('partial', 'the note is hidden, but storage couldn\'t be read completely, so its records will be removed later');
-          if (res.left) throw err('partial', 'the note is hidden, but ' + res.left + ' of its stored records couldn\'t be removed yet; it will be tried again');
+          if (res.cu.refused) throw err('partial', 'the note is hidden, but ' + res.cu.refused.replace(/^a stored/, 'a stored') + '; its records will be removed later');
+          if (res.cu.left) throw err('partial', 'the note is hidden, but ' + res.cu.left + ' of its stored records couldn\'t be removed yet; it will be tried again');
+          if (res.lost && res.lost.length) throw err('partial', 'the note is hidden, but a picture was removed at the moment another record started using it; this is shown as a fault');
           if (res.picsLeft) throw err('partial', 'the note is hidden, but ' + (res.picsLeft === 1 ? 'one picture still needs' : res.picsLeft + ' pictures still need') + ' removing; it will be tried again');
           return { outcome: 'deleted', held: res.cu.held || 0 };
         });
       });
     }
+    function stillUnused(p, noteId, approved) {                 // checked again just before removing
+      return read().then(function (st) {
+        if (!st.complete) return false;
+        return !Object.keys(st.notes).some(function (n) { var o = st.notes[n]; return (o.usedPictures && o.usedPictures[p] || []).some(function (id) { return n !== noteId || !approved[id]; }); })
+          && !st.claims.some(function (c) { return c.picture === p && (c.note !== noteId || !approved[c.change]); });
+      });
+    }
 
     // ---- retries: prepared changes, picture jobs, unfinished clean-ups ----
     function retryPictures() {
-      var jobs = lkeys(PJOB).map(function (k) { return k.slice(PJOB.length); }).concat(Object.keys(memJobs));
+      var jobs = lkeys(PJOB).map(function (k) { return k.slice(PJOB.length); }).concat(Object.keys(memJobs));   // job IDs: the note, or note~change for a second version
       var preps = lkeys(PREP).map(function (k) { return k.slice(PREP.length); });
       return read().then(function (st) {
         var chain = Promise.resolve();
@@ -279,7 +343,7 @@
         jobs.forEach(function (id) { chain = chain.then(function () {   // never waits on an upload already under way; a refused one is tried once per start
           if (inflight[id]) return; var j = jobGet(id); if (j && j.failed) { if (retriedOnce[id]) return; retriedOnce[id] = true; }
           return finishPicture(id).catch(function () {}); }); });
-        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if (v.deleted && (v.approvedForCleanup.length || v.placeholder)) chain = chain.then(function () { return tidyDeleted(id).catch(function () {}); }); });
+        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if (v.deleted && !v.faulty && (v.approvedForCleanup.length || v.placeholder)) chain = chain.then(function () { return tidyDeleted(id).catch(function () {}); }); });
         return chain.then(tidyPictures).catch(function () {});
       });
     }
@@ -330,7 +394,7 @@
       health: function () { return health; },
       heldChanges: function () {                               // owner review of held changes (A1, A7)
         return records.list().then(function (l) {
-          var want = {}; health.held.forEach(function (h) { want['chg-' + h.note + '-' + h.change] = h; });
+          var want = {}; health.held.forEach(function (h) { if (h.name) want[h.name] = h; });
           return Promise.all(l.items.filter(function (i) { return want[i.name]; }).map(function (i) { return RL.unseal(i.name, i.text).then(function (r) { return { note: want[i.name].note, change: want[i.name].change, why: want[i.name].why, state: r.ok ? r.body.state : null, at: r.ok ? r.body.at : '' }; }); }));
         });
       },

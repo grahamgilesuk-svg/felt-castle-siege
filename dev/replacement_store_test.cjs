@@ -93,6 +93,15 @@ const holdFirstNoteWrite = (w, text) => { let resume; w.before = (k, op, v) => {
   { const w = world(); w.deny = true; const a = await w.device(); const t0 = Date.now();
     const out = await result(a.save(n0)), took = Date.now() - t0, l = await a.list();
     check('R-S5 a busy lease does not delay or block saving', out === 'ok' && took < 1000 && l.length === 1, { out, took }); }
+  // R-S6: a writer outside the kit changes a stored record directly (finding 21 stays open; this checks detection)
+  { const w = world(), a = await w.device(); await a.save(n0); let v = (await a.list())[0]; await result(a.change(v, { reply: 'owner edit' }));
+    const keys = [...w.docs.keys()].filter(k => NEW ? k.includes('/chg-') : k === 'devnotes/one');
+    const target = keys[0], orig = JSON.stringify(w.docs.get(target));
+    if (NEW) { const d = w.docs.get(target); w.docs.set(target, { n: d.n, t: d.t.replace('first', 'rewritten by another writer') }); }
+    else { const d = w.docs.get(target); d.reply = ''; d.note = 'rewritten by another writer'; }
+    const l = await a.list(), shown = l.map(x => x.note + '|' + x.reply);
+    check('R-S6 a record changed directly by another writer is detected: the altered note is not shown as normal, and nothing is removed',
+      !shown.some(s => /rewritten by another writer/.test(s)) && w.docs.has(target), { shown, unchangedElsewhere: orig.length > 0 }); }
   // R-S7: no picture service: never a false "pending"
   { const w = world(), a = await w.device({ noAssets: true });
     let res = null; const out = await result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' }).then(r => { res = r; }));
@@ -170,9 +179,10 @@ const holdFirstNoteWrite = (w, text) => { let resume; w.before = (k, op, v) => {
     let pl; const window = { FeedbackKitSettings: { appId: 'test' }, FeedbackKit: { addPlatform: p => pl = p }, localStorage: m, navigator: {}, crypto: globalThis.crypto };
     load('browser', { window, Blob, setTimeout, clearTimeout, console, TextEncoder, crypto: globalThis.crypto, document: {}, URL: {} });
     const st = (await pl.detect()).store; await st.list(); await wait(50);
-    const ids = (await st.list()).map(n => n.id).sort(), del = await st.isDeleted('three'), oldKept = m.getItem('feedbackkit-notes-test') !== null;
-    check('R-S' + (blocked ? 20 : 19) + ' moving old notes' + (blocked ? ' with one write blocked part-way' : '') + ': every note still shown, nothing hidden' + (NEW ? ', old data kept' : ''),
-      ids.join() === 'one,two' && (NEW ? oldKept : true), { ids, oldKept, deletedThree: del });
+    const ids = (await st.list()).map(n => n.id).sort(), del = await st.isDeleted('three'), oldKept = m.getItem('feedbackkit-notes-test') !== null && m.getItem('feedbackkit-deleted-test') !== null;
+    const revived = await result(st.save({ ...n0, id: 'three', note: 'an old deleted note' })); const stillGone = !(await st.list()).some(n => n.id === 'three');
+    check('R-S' + (blocked ? 20 : 19) + ' moving old notes' + (blocked ? ' with one write blocked part-way' : '') + ': every note still shown, nothing hidden, old data kept, and the old deletion still counts (a late save can\'t bring it back)',
+      ids.join() === 'one,two' && oldKept && del === true && stillGone, { ids, oldKept, deletedThree: del, revived, stillGone });
   }
   console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

@@ -69,7 +69,21 @@ async function edit(e, id, state) { const v = await view(e, id); const p = await
     const forged = c.change.text.replace('"x"', '"y"'); await s.adapter.put('tmp', forged); s.m.delete('tmp');
     const p2 = { ...c.change, text: c.change.text.replace('x', 'y') };
     const res = await A.send(p2);
-    ok('2 same name with different bytes is reported, never overwritten', res === 'conflicting copy' && s.m.get(c.change.name) === c.change.text, res);
+    ok('2 same name with different bytes is refused or reported, never overwritten', (res === 'conflicting copy' || res === 'invalid record') && s.m.get(c.change.name) === c.change.text, res);
+  }
+
+  // ---- I06: two devices, one change ID, different contents ----
+  { const s = store(), A = engine(s, 'A'), B = engine(s, 'B');
+    const c = await newNote(A, { note: 'x' }); const base = await view(A, c.noteId);
+    const pa = await A.prepareChange(c.noteId, { note: 'Device A' }, base);
+    const bodyB = { ...pa.body, state: { note: 'Device B' } }, sb = await R.seal(bodyB);
+    const pb = { name: sb.name, text: sb.text, fp: sb.fp, body: bodyB };   // B's genuine record: same change ID, its own name
+    const [oa, ob] = await Promise.all([A.send(pa), B.send(pb)]);
+    const v = await view(A, c.noteId);
+    ok('I06 one change ID, two different contents: both stored under different names, neither replaced', oa === 'saved' && ob === 'saved' && s.m.get(pa.name) === pa.text && s.m.get(pb.name) === pb.text && pa.name !== pb.name, { oa, ob });
+    ok('I06 the note is withheld with the reason shown, nothing removed', v.status === 'withheld' && v.reasons.some(r => /two different versions/.test(r)), v.reasons);
+    const forged = { ...pb, name: pa.name };                              // a record sent under someone else's name
+    ok('I06 a record whose name doesn\'t match its contents is never sent', (await B.send(forged)) === 'invalid record' && s.m.get(pa.name) === pa.text);
   }
 
   // ---- A1: deleting keeps the unseen edit ----
@@ -163,7 +177,7 @@ async function edit(e, id, state) { const v = await view(e, id); const p = await
     let e = null; try { await A.deleteNote(v); } catch (x) { e = x; }
     ok('8 deletion refused while storage can\'t be read completely', e && e.code === 'incomplete');
     const p = await A.prepareChange(c.noteId, { note: 'y' }, v); const out = await A.send(p);
-    ok('8 adding a new change is still allowed (it can\'t destroy anything)', out === 'saved', out);
+    ok('8 (A5) nothing is sent while storage can\'t be read completely; the change stays on the device', out === 'held: storage incomplete' && !s.m.has(p.name), out);
     s.complete = true; await A.deleteNote(await view(A, c.noteId)); s.complete = false;
     ok('8 clean-up refused while storage can\'t be read completely', !!(await A.cleanup(c.noteId)).refused);
   }
@@ -175,7 +189,7 @@ async function edit(e, id, state) { const v = await view(e, id); const p = await
     const forgedBody = { ...c.change.body, state: { note: 'rewritten by another writer' } };
     s.m.set(c.change.name, (await R.seal(forgedBody)).text);            // replaced with a self-consistent record
     let v = await view(A, c.noteId);
-    ok('9.1 a replaced earlier record is detected through its child\'s fingerprint, and the note withheld', v.status === 'withheld' && v.reasons.some(r => /no longer matches/.test(r)), v.reasons);
+    ok('9.1 a replaced earlier record is detected (its name or its child\'s fingerprint no longer matches), and the note withheld', v.status === 'withheld' && v.reasons.some(r => /no longer matches|does not match/.test(r)), v.reasons);
     s.m.set(c.change.name, c.change.text.replace('original', 'tampered'));
     v = await view(A, c.noteId);
     ok('9.1 a record whose own fingerprint fails is reported as a fault', v.status === 'withheld');

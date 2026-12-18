@@ -36,7 +36,7 @@ async function setup() {
     },
     // another device deletes a note
     deleteElsewhere: async (id) => {
-      if (NEW()) { const body = { kind: 'del', v: 1, note: id, id: 'x' + Date.now(), approved: [], at: new Date().toISOString(), by: 'other device' }; const s = await FeedbackKitRevlog.seal(body); return adapter.put(FeedbackKitRevlog.nameFor(body), s.text); }
+      if (NEW()) { const body = { kind: 'del', v: 1, note: id, id: 'x' + Date.now(), approved: [], at: new Date().toISOString(), by: 'other device' }; const s = await FeedbackKitRevlog.seal(body); return adapter.put(s.name, s.text); }
       records.set('devnotes/del-' + id, { id, deletedMarker: true });
     },
     enqueue: note => { const e = { appId, queued: 'x', note }; if (NEW() || localStorage.getItem('feedbackkit-q-probe') !== null || true) localStorage.setItem('feedbackkit-q-' + appId + '-' + note.id, JSON.stringify(e)); localStorage.setItem('feedbackkit-queue-' + appId, JSON.stringify([e])); }
@@ -72,7 +72,7 @@ async function setup() {
       await p.evaluate(async () => { const n = (await T.notes())[0]; await T.change(n.id, { status: 'done' }); T.enqueue(Object.assign({}, n, { note: 'Old', revision: 1, status: 'waiting' })); });
       await p.evaluate(() => FeedbackKit.retryNow());
       const r = await p.evaluate(async () => { const n = (await T.notes())[0]; return [n.status, n.note, FeedbackKit.queued().length, (n.__conflict || []).map(c => c.state.note)]; });
-      test('R-V4 the newer status and words stay current; the old copy is kept as a second version, never written over the new one; nothing waiting', r[0] === 'done' && r[1] === 'Sample' && r[2] === 0, r); await p.close(); }
+      test('R-V4 the newer status and words stay current; the old copy is kept as a second version (shown to choose from), never written over the new one; nothing waiting', r[0] === 'done' && r[1] === 'Sample' && r[2] === 0 && r[3].includes('Old'), r); await p.close(); }
     // R-V5: the deletion itself can't be confirmed: the waiting copy is kept and the note stays
     { const p = await page(); await save(p); await closed(p);
       await p.evaluate(async () => { T.enqueue((await T.notes())[0]); window.ignoreDelWrite = true; window.ignoreDelete = true; });

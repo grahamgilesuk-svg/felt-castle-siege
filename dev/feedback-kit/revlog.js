@@ -53,7 +53,7 @@
   // A stored record is the canonical text of { b: <body text>, f: <fingerprint of body text> }.
   function seal(body) {
     var b = canon(body);
-    return sha256(b).then(function (f) { return { body: body, fp: f, text: canon({ b: b, f: f }) }; });
+    return sha256(b).then(function (f) { return { body: body, fp: f, text: canon({ b: b, f: f }), name: body && PREFIX[body.kind] ? nameFor(body, f) : undefined }; });
   }
   function unseal(name, text) {                          // returns { name, body, fp, ok }
     var outer, body;
@@ -62,9 +62,11 @@
   }
 
   var PREFIX = { chg: 'chg-', del: 'del-', rem: 'rem-', ph: 'ph-', pic: 'pic-', ab: 'ab-' };
-  function nameFor(body) {
+  // Change, deletion and removal records are named by note, ID and fingerprint, so two different
+  // contents can never share a name and replace one another (I06, ChatGPT section 3).
+  function nameFor(body, fp) {
     switch (body.kind) {
-      case 'chg': case 'del': case 'rem': return PREFIX[body.kind] + body.note + '-' + body.id;
+      case 'chg': case 'del': case 'rem': if (!fp) throw err('invalid', 'a fingerprint is needed to name this record'); return PREFIX[body.kind] + body.note + '-' + body.id + '-' + fp.slice(0, 16);
       case 'ph': return 'ph-' + body.note;
       case 'pic': return 'pic-' + body.change + '-' + body.picture;
       case 'ab': return 'ab-' + body.change;
@@ -80,7 +82,7 @@
     return Promise.all(listing.items.map(function (it) { return unseal(it.name, it.text); })).then(function (recs) {
       var out = { complete: !!listing.complete, notes: {}, faults: [], claims: [], abandoned: {}, counts: { records: listing.items.length } };
       var by = {};                                         // note -> { chg:{id:rec}, del:[], rem:[], ph:bool }
-      function slot(n) { return by[n] || (by[n] = { chg: {}, del: [], rem: [], ph: false, bad: [] }); }
+      function slot(n) { return by[n] || (by[n] = { chg: {}, del: [], rem: [], ph: false, bad: [], dup: [] }); }
       recs.forEach(function (r) {
         if (!r.ok) {                                       // a replaced or damaged record is a fault, never used (v1.1 section 8)
           var m = /^(chg|del|rem)-([^-]+)-/.exec(r.name);
@@ -89,8 +91,12 @@
           return;
         }
         var b = r.body;
-        if (nameFor(b) !== r.name) { out.faults.push({ name: r.name, why: 'name does not match contents', note: b.note || null }); if (b.note) slot(b.note).bad.push(r.name); return; }
-        if (b.kind === 'chg') slot(b.note).chg[b.id] = r;
+        if (nameFor(b, r.fp) !== r.name) { out.faults.push({ name: r.name, why: 'name does not match contents', note: b.note || null }); if (b.note) slot(b.note).bad.push(r.name); return; }
+        if (b.kind === 'chg') {
+          var sl = slot(b.note);
+          if (sl.chg[b.id] && sl.chg[b.id].name !== r.name) { sl.dup.push(b.id); out.faults.push({ name: r.name, why: 'two different versions under one change ID', note: b.note }); }
+          else sl.chg[b.id] = r;
+        }
         else if (b.kind === 'del') slot(b.note).del.push(r);
         else if (b.kind === 'rem') slot(b.note).rem.push(r);
         else if (b.kind === 'ph') slot(b.note).ph = true;
@@ -106,6 +112,9 @@
     var v = { id: n, status: 'ok', current: null, heads: [], held: [], reasons: [], approvedForCleanup: [], placeholder: s.ph, changes: Object.keys(s.chg).length, removals: [] };
     if (!complete) { v.status = 'withheld'; v.reasons.push('storage could not be read completely'); }   // A5
     if (s.bad.length) { v.status = 'withheld'; v.reasons.push('a stored record does not match its fingerprint'); }
+    if (s.dup.length) { v.status = 'withheld'; v.reasons.push('two different versions were saved under one change ID; both are kept'); }
+    v.faulty = !!(s.bad.length || s.dup.length);
+    v.nameOf = {}; Object.keys(s.chg).forEach(function (id) { v.nameOf[id] = s.chg[id].name; });
 
     // Removal: covered changes, and anything built on them that hasn't seen the removal (A6, A7).
     var covered = {}, remIds = {};
@@ -120,11 +129,23 @@
       }
       return false;
     }
+    // For each removal, the changes that acknowledge it and everything they were built on count as reviewed.
+    var reviewed = {};
+    Object.keys(remIds).forEach(function (rid) {
+      reviewed[rid] = {};
+      ids.forEach(function (id) {
+        if ((chg[id].body.seen || []).indexOf(rid) < 0) return;
+        var stack = [id];
+        while (stack.length) { var c = stack.pop(); if (reviewed[rid][c]) continue; reviewed[rid][c] = true; var rc = chg[c]; if (rc) rc.body.parents.forEach(function (p) { stack.push(p); }); }
+      });
+    });
     var visible = {};
     ids.forEach(function (id) {
       var b = chg[id].body;
       if (covered[id]) return;                            // removed material is never shown
-      if (restricted(id, b.seen)) { v.held.push({ id: id, why: 'built on removed material' }); return; }
+      if (restricted(id, b.seen)) { v.held.push({ id: id, name: chg[id].name, why: 'built on removed material' }); return; }
+      var unreviewed = Object.keys(remIds).filter(function (rid) { return (b.seen || []).indexOf(rid) < 0 && !reviewed[rid][id]; });
+      if (unreviewed.length) { v.held.push({ id: id, name: chg[id].name, why: 'made without knowing about a removal' }); return; }   // ChatGPT: a returning device can't publish
       visible[id] = chg[id];
     });
 
@@ -141,19 +162,30 @@
     });
 
     v.known = Object.keys(visible).map(function (id) { return { id: id, fp: visible[id].fp }; });   // what the owner can see
+    v.usedPictures = {};                                  // pictures used by any stored change, visible or held
+    ids.forEach(function (id) { var st = chg[id].body.state; if (st && st.pictureId) v.usedPictures[st.pictureId] = (v.usedPictures[st.pictureId] || []).concat([id]); });
     // Deletion (A1): the note is closed; only the approved changes may be cleaned up; anything else is held.
     if (s.del.length) {
       var approved = {};
       s.del.forEach(function (d) { d.body.approved.forEach(function (a) { approved[a.id] = a.fp; }); });
       v.status = v.status === 'withheld' ? 'withheld' : 'deleted';
       v.deleted = s.del.map(function (d) { return { id: d.body.id, at: d.body.at, by: d.body.by }; });
+      v.approvedIds = {};
+      Object.keys(approved).forEach(function (id) { if (!chg[id] || chg[id].fp === approved[id]) v.approvedIds[id] = true; });   // from the deletion record itself, which stays
       ids.forEach(function (id) {
-        if (approved[id] && approved[id] === chg[id].fp) v.approvedForCleanup.push(id);
-        else v.held.push({ id: id, why: 'changed elsewhere and not seen when the note was deleted' });
+        if (approved[id] && approved[id] === chg[id].fp) { v.approvedForCleanup.push(chg[id].name); v.approvedIds[id] = true; }
+        else if (!v.held.some(function (h) { return h.id === id; })) v.held.push({ id: id, name: chg[id].name, why: 'changed elsewhere and not seen when the note was deleted' });
       });
       return v;
     }
 
+    // Which changes each visible change grew from (used to place a picture link on the right line of versions).
+    v.ancestors = {};
+    Object.keys(visible).forEach(function (id) {
+      var seen = {}, stack = chg[id].body.parents.slice();
+      while (stack.length) { var c = stack.pop(); if (seen[c]) continue; seen[c] = true; var rc = chg[c]; if (rc) rc.body.parents.forEach(function (q) { stack.push(q); }); }
+      v.ancestors[id] = seen;
+    });
     // Heads: visible changes nothing visible is built on. Revision numbers decide nothing (v1.1 section 1).
     var child = {};
     Object.keys(visible).forEach(function (id) { visible[id].body.parents.forEach(function (p) { child[p] = true; }); });
@@ -183,22 +215,29 @@
         seen: (base.removals || []).slice().sort(), rev: Math.max.apply(null, [0].concat((base.heads || []).map(function (h) { return h.rev; }))) + 1,
         at: now(), by: (extra && extra.by) || who, state: state };
       if (extra && extra.resolution) body.resolution = extra.resolution;
-      return seal(body).then(function (s) { return { name: nameFor(body), text: s.text, fp: s.fp, body: body }; });
+      return seal(body).then(function (s) { return { name: s.name, text: s.text, fp: s.fp, body: body }; });
     }
     function newNoteId() { return 'n' + randomId().slice(0, 20); }
 
     // Send a prepared record. Checks deletion and removal first (A7): a change to a deleted note,
     // or one built on removed material, is not sent; it is held on the device for review.
     function send(prep) {
-      return adapter.get(prep.name).then(function (have) {
+      // A record is sent only under the name its own contents give it, so two different records can never share a name (I06).
+      return unseal(prep.name, prep.text).then(function (u) {
+        if (!u.ok || (u.body.kind === 'chg' || u.body.kind === 'del' || u.body.kind === 'rem') && nameFor(u.body, u.fp) !== prep.name) return 'invalid record';
+        return adapter.get(prep.name);
+      }).then(function (have) {
+        if (have === 'invalid record') return 'invalid record';
         if (have === prep.text) return 'already saved';
         if (have !== null) return 'conflicting copy';      // same name, different bytes: never overwrite (v1.1 section 2)
         return read().then(function (st) {
+          if (!st.complete) return 'held: storage incomplete';   // A5: nothing is sent while deletions or removals might be missed
           var nv = st.notes[prep.body.note];
           if (prep.body.kind === 'chg' && nv) {
             if (nv.deleted) return 'held: note deleted';
+            if (nv.faulty) return 'held: stored history does not check out';
             var known = prep.body.seen || [];
-            if (nv.removals.some(function (r) { return known.indexOf(r) < 0; }) && prep.body.parents.length) return 'held: removal not seen';
+            if (nv.removals.some(function (r) { return known.indexOf(r) < 0; })) return 'held: removal not seen';
           }
           return adapter.put(prep.name, prep.text).then(function () { return 'sent'; });
         });
@@ -222,8 +261,6 @@
     function deleteNote(view) {
       var approved = [];
       return read().then(function (st) {
-        var nv = st.notes[view.id];
-        if (!nv) throw err('missing', 'this note can\'t be found');
         if (!st.complete) throw err('incomplete', 'storage can\'t be read completely, so nothing was deleted');
         var seen = {}; (view.known || []).forEach(function (c) { seen[c.id] = c.fp; });
         // what the owner saw: the changes behind the view they acted on
@@ -233,7 +270,7 @@
             approved.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
             var body = { kind: 'del', v: 1, note: view.id, id: randomId(), approved: approved, at: now(), by: who };
             return seal(body).then(function (s) {
-              var name = nameFor(body);
+              var name = s.name;
               return adapter.put(name, s.text).catch(function (e) {
                 if (e.code !== 'full') throw e;
                 return adapter.get('ph-' + view.id).then(function (ph) {
@@ -258,7 +295,8 @@
         var nv = st.notes[noteId];
         if (!st.complete) return { done: 0, left: 0, refused: 'storage can\'t be read completely' };
         if (!nv || !nv.deleted) return { done: 0, left: 0 };
-        var names = nv.approvedForCleanup.map(function (id) { return 'chg-' + noteId + '-' + id; });
+        if (nv.faulty) return { done: 0, left: 0, refused: 'a stored record of this note doesn\'t check out, so nothing was removed' };
+        var names = nv.approvedForCleanup.slice();
         if (nv.placeholder) names.push('ph-' + noteId);
         var done = 0, failed = [];
         return names.reduce(function (c, n) { return c.then(function () {               // each removal confirmed by reading back
@@ -278,7 +316,7 @@
       var remBody = { kind: 'rem', v: 1, note: view.id, id: randomId(), covers: coversIds.slice().sort(), at: now(), by: who };
       var stage = 'block';
       return seal(remBody).then(function (rs) {
-        var remName = nameFor(remBody);
+        var remName = rs.name;
         return adapter.put(remName, rs.text).then(function () { return adapter.get(remName); }).then(function (b) { if (b !== rs.text) throw err('not confirmed', 'the removal could not be started; nothing was changed'); })
           .then(function () { stage = 'clean'; return prepareChange(view.id, cleanState, { heads: view.heads, removals: (view.removals || []).concat([remBody.id]) }); })
           .then(function (clean) { return adapter.put(clean.name, clean.text).then(function () { return adapter.get(clean.name); }).then(function (b) { if (b !== clean.text) throw err('not confirmed', 'the clean copy could not be confirmed; originals kept'); return clean; }); })
@@ -289,7 +327,7 @@
               if (!nv || !nv.current || nv.current.id !== clean.body.id) throw err('not proved', 'the clean copy does not stand on its own yet; originals kept');
               stage = 'remove';
               var done = 0, left = [];
-              return coversIds.reduce(function (c, id) { return c.then(function () { var nm = 'chg-' + view.id + '-' + id;
+              return coversIds.reduce(function (c, id) { return c.then(function () { var nm = (view.nameOf || {})[id]; if (!nm) { left.push(id); return; }
                 return adapter.del(nm).then(function () { return adapter.get(nm); }).then(function (still) { if (still === null) done++; else left.push(id); }, function () { left.push(id); }); }); }, Promise.resolve())
                 .then(function () { return { removal: remBody.id, removed: done, outstanding: left, complete: left.length === 0 }; });
             });
@@ -311,8 +349,10 @@
       var use = {}, out = {};
       Object.keys(st.notes).forEach(function (n) {
         var nv = st.notes[n];
-        (nv.heads || []).forEach(function (h) { if (h.state && h.state.pictureId) use[h.state.pictureId] = 'in use'; });
-        (nv.held || []).forEach(function () {});
+        Object.keys(nv.usedPictures || {}).forEach(function (p) {
+          var users = nv.usedPictures[p];
+          if (!nv.deleted || users.some(function (id) { return !(nv.approvedIds || {})[id]; })) use[p] = 'in use';   // held changes keep their pictures
+        });
       });
       var claimBy = {}; st.claims.forEach(function (c) { (claimBy[c.picture] = claimBy[c.picture] || []).push(c); });
       pictureIds.forEach(function (p) {
@@ -323,7 +363,7 @@
         var cls = cl.map(function (c) {
           var nv = st.notes[c.note];
           if (waiting[c.change]) return 'unfinished';
-          if (nv && nv.deleted) return 'superseded';
+          if (nv && nv.deleted) return (nv.approvedIds || {})[c.change] ? 'superseded' : 'held';
           if (st.abandoned[c.change]) return 'abandoned';
           // superseded only when the note's current version already uses a DIFFERENT picture for that change (a duplicate upload);
           // a claim whose link may still be in progress (no picture on the current version yet) stays unfinished
@@ -331,7 +371,7 @@
               (nv.current.id === c.change || nv.current.state.pictureChange === c.change)) return 'superseded';
           return 'unfinished';
         });
-        out[p] = cls.indexOf('unfinished') >= 0 ? 'unfinished' : cls[0];
+        out[p] = cls.indexOf('held') >= 0 ? 'held' : cls.indexOf('unfinished') >= 0 ? 'unfinished' : cls[0];
       });
       return out;
     }
