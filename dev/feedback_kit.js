@@ -106,7 +106,75 @@
       }
     };
   }
-  var downloads = null;
+  var downloads = null, sample = null;
+
+  // ---------- Talk to Claude about the frozen moment ----------
+  // Claude in the chat box sees the frozen picture, the game's numbers and the shots fired,
+  // and can run the game's own rules forward from this moment. It cannot change the code:
+  // the fix happens later in a Claude chat that reads the conversation saved with the note.
+  function gameFacts() {
+    var G = global.FeltSiege, C = global.FeltSiegeCore, ui = G.snapshot(), g = session.game;
+    var s = ui.camScale || 1;
+    return {
+      game: 'Felt Castle Siege (development copy)', screen: session.waypoint.screen,
+      world: { width: C.World.width, height: C.World.height, groundY: C.World.groundY, fixedStepSeconds: g.fixedStepSeconds },
+      frozenAtStep: g.frozenStep, shotsFired: g.launches,
+      camera: { x: ui.camX, y: ui.camY, scale: s, visibleArea: { left: ui.camX, top: ui.camY, right: ui.camX + C.World.width / s, bottom: ui.camY + C.World.height / s } },
+      state: g.frozenSnapshot, device: session.waypoint.device, screenSize: session.waypoint.screenSize
+    };
+  }
+  function simulateAhead(steps) {                                                 // replays from round start through the frozen moment, then on
+    var C = global.FeltSiegeCore, g = session.game, w = new C.SiegeWorld(), out = [], ev = [];
+    steps = Math.max(1, Math.min(2400, Math.floor(Number(steps) || 240)));
+    w.reset(g.checkpoint.level);
+    for (var s = 0; s < g.frozenStep + steps; s++) {
+      for (var i = 0; i < g.launches.length; i++) if (g.launches[i].step === s) w.launch(g.launches[i].pull);
+      w.step(C.Defaults.fixedDt);
+      w.drain().forEach(function (e) { if (s >= g.frozenStep) ev.push({ step: s, type: e.type, id: e.id }); });
+      if (s >= g.frozenStep && (s - g.frozenStep) % 30 === 0) {
+        var p = w.projectile; out.push({ step: s, boulder: { x: Math.round(p.x), y: Math.round(p.y), vx: Math.round(p.vx), vy: Math.round(p.vy), alive: p.alive }, state: w.state });
+      }
+    }
+    return { fromStep: g.frozenStep, steps: steps, boulderEvery30Steps: out, events: ev.slice(0, 40), finalState: w.state, score: w.score };
+  }
+  var CHAT_RULES = 'You are helping Graham, who is not a programmer, while he plays a development copy of his web game. ' +
+    'The game is frozen at the moment he pressed the feedback button. You are shown the frozen picture and the game\'s numbers (JSON). ' +
+    'The picture shows the game area only, not the score panel and buttons below it. ' +
+    'Answer in plain British English, briefly, with no jargon, in connected sentences. Say what you think is happening and why, using the numbers. ' +
+    'You can run the game\'s own rules forward from this moment with the simulate_ahead tool, which is exact. ' +
+    'You cannot change the game\'s code: when something needs fixing, say plainly what the fix would be, and that it will be made in his next Claude chat, which reads this conversation. ' +
+    'Never claim you have fixed anything.';
+  function askClaude(question, log, input, sendBtn) {
+    session.chat = session.chat || [];
+    session.chat.push({ who: 'Graham', text: question, time: isoLocal(new Date()) });
+    var mine = el('div', { class: 'fk-me' }, question); log.appendChild(mine);
+    var reply = el('div', { class: 'fk-claude' }, 'Thinking…'); log.appendChild(reply);
+    reply.scrollIntoView({ block: 'nearest' });
+    input.value = ''; sendBtn.disabled = true;
+    var msgs = [{ role: 'user', content: CHAT_RULES + '\n\nGame facts at the frozen moment:\n' + JSON.stringify(gameFacts()) +
+      (noteBox && noteBox.value.trim() ? '\n\nGraham\'s note so far: ' + noteBox.value : '') }];
+    msgs.push({ role: 'assistant', content: 'Understood. I have the picture and the numbers. What would you like to know?' });
+    session.chat.slice(0, -1).forEach(function (m) { msgs.push({ role: m.who === 'Graham' ? 'user' : 'assistant', content: m.text }); });
+    msgs.push({ role: 'user', content: question });
+    var opts = { cache: false, onText: function (u) { reply.textContent = u.text; },
+      tools: [{ name: 'simulate_ahead', description: 'Run the game\'s own rules forward from the frozen moment and report the boulder\'s position every 30 steps (120 steps = 1 second) and the events that happen.',
+        inputSchema: { type: 'object', properties: { steps: { type: 'number', description: 'How many steps to run, 1 to 2400' } } },
+        execute: function (inp) { return simulateAhead(inp && inp.steps); } }] };
+    var go = function (imgs) {
+      if (imgs) opts.images = imgs;
+      return sample(msgs, opts);
+    };
+    var picP = (session.picture && sample.limits) ? sample.limits().then(function (l) {
+      return l && l.images ? [dataUrlToBlob(drawCanvas && drawCanvas.width ? drawCanvas.toDataURL('image/jpeg', 0.85) : session.picture)] : null;
+    }).catch(function () { return null; }) : Promise.resolve(null);
+    picP.then(go).then(function (r) {
+      reply.textContent = r.text;
+      session.chat.push({ who: 'Claude', text: r.text, time: isoLocal(new Date()) });
+    }, function (err) {
+      reply.textContent = 'Claude couldn\'t answer just now (' + (err && (err.code || err.message) || 'error') + '). Your question is kept with the note.';
+      reply.className = 'fk-msg';
+    }).then(function () { sendBtn.disabled = false; reply.scrollIntoView({ block: 'nearest' }); });
+  }
   var kitErrors = [];
   function kitError(msg) { kitErrors.push({ time: isoLocal(new Date()), message: cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
 
@@ -163,6 +231,8 @@
     '#fk-box textarea{width:100%;box-sizing:border-box;min-height:90px;font:16px sans-serif;padding:8px}' +
     '#fk-pic{position:relative;width:100%;touch-action:none}#fk-pic canvas{width:100%;display:block;border-radius:6px}' +
     '.fk-msg{color:#a0003a;margin:6px 0}.fk-small{font-size:15px;color:#555}' +
+    '#fk-log{margin:6px 0}.fk-me,.fk-claude{padding:8px 10px;border-radius:10px;margin:6px 0;white-space:pre-wrap}.fk-me{background:#fde3ee;margin-left:15%}.fk-claude{background:#eef3ea;margin-right:15%}' +
+    '#fk-chat{border-top:1px solid #ddd;margin-top:10px;padding-top:8px}#fk-chat textarea{min-height:56px}' +
     '.fk-row{display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:8px 0}.fk-row img{width:64px;height:36px;object-fit:cover;border-radius:4px}';
   doc.head.appendChild(el('style', null, css));
 
@@ -272,6 +342,17 @@
       saveBtn.disabled = left < 0;
     });
     box.appendChild(noteBox); box.appendChild(counter);
+    if (sample) {
+      var chat = el('div', { id: 'fk-chat' });
+      chat.appendChild(el('label', { for: 'fk-ask' }, 'Talk to Claude about this moment'));
+      var log = el('div', { id: 'fk-log' });
+      chat.appendChild(log);
+      var askBox = el('textarea', { id: 'fk-ask', rows: '2', placeholder: 'For example: why does the boulder go off the screen here?' });
+      var send = el('button', { class: 'fk-on', onclick: function () { var q = askBox.value.trim(); if (q) askClaude(q, log, askBox, send); } }, 'Ask Claude');
+      chat.appendChild(askBox); chat.appendChild(send);
+      chat.appendChild(el('div', { class: 'fk-small' }, 'Claude sees this picture and the game\'s numbers. Each question uses some of your Claude allowance. The conversation is saved with the note.'));
+      box.appendChild(chat);
+    }
     msg = el('div', { class: 'fk-msg', role: 'status' });
     box.appendChild(msg);
     var saveBtn = el('button', { class: 'fk-on', onclick: saveNote }, 'Save note');
@@ -311,7 +392,7 @@
   // ---------- F6 save ----------
   function saveNote() {
     var words = noteBox.value;
-    if (!words.trim() && !strokes.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
+    if (!words.trim() && !strokes.length && !(session.chat && session.chat.length)) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
     if (saving) return;                                                             // SAV-002
     saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
     var note = {
@@ -320,7 +401,7 @@
       picture: session.picture ? (strokes.length ? drawCanvas.toDataURL('image/jpeg', 0.85) : session.picture) : '',
       pictureStatus: session.capture.result + (session.capture.skipped ? ' (' + session.capture.skipped.join(', ') + ')' : session.capture.reason ? ' (' + session.capture.reason + ')' : ''),
       pictureFlagged: false, drawn: strokes.length > 0,
-      waypoint: session.waypoint, game: session.game, status: 'waiting', reply: '', fixedIn: '',
+      waypoint: session.waypoint, game: session.game, chat: session.chat || [], status: 'waiting', reply: '', fixedIn: '',
       history: [{ date: isoLocal(new Date()), who: 'Graham', field: 'note', action: 'created' }]
     };
     store.save(note).then(function () {
@@ -435,9 +516,9 @@
     var C = global.claude;
     if (!C || typeof C.use !== 'function') { show('local test (this browser only)', LocalStore); return; }
     // Claude page: show the kit only to the owner, and keep notes in the page's private store.
-    Promise.all([C.use('user'), C.use('db'), C.use('assets'), C.use('downloads')]).then(function (r) {
+    Promise.all([C.use('user'), C.use('db'), C.use('assets'), C.use('downloads'), C.use('sample')]).then(function (r) {
       var user = r[0], db = r[1];
-      downloads = r[3];
+      downloads = r[3]; sample = r[4];
       return (user ? user.isOwner() : Promise.resolve(false)).then(function (owner) {
         if (owner !== true) { mode = 'hidden (viewer is not the owner)'; return; }      // GEN-003
         if (!db) { show('this device only (the page store is unavailable)', LocalStore); return; }

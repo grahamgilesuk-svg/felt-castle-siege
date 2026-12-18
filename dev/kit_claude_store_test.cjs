@@ -13,8 +13,18 @@ const mock = (owner) => `
   const saved = [];
   const downloads = { save: async (r) => { saved.push(r); return { status: 'saved' }; } };
   const user = { isOwner: async () => ${owner} };
+  const calls = [];
+  const sample = async (msgs, opts) => {
+    calls.push({ n: msgs.length, images: (opts.images || []).length, last: msgs[msgs.length - 1].content });
+    const sim = await opts.tools[0].execute({ steps: 240 });
+    const t = 'Over the next 2 seconds the boulder passes ' + sim.boulderEvery30Steps.length + ' checkpoints and the game ends ' + sim.finalState + '.';
+    opts.onText && opts.onText({ text: t, delta: t });
+    return { text: t, truncated: false };
+  };
+  sample.limits = async () => ({ images: true });
+  window.__calls = calls;
   window.__mock = { docs, blobs, saved };
-  window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user }[name] || null), 50)) };
+  window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user, sample }[name] || null), 50)) };
 })();`;
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
@@ -32,10 +42,18 @@ const mock = (owner) => `
   ok('Shown to the owner, using the page store', true, await p.evaluate(() => FeedbackKit.mode()));
   await p.click('#launch-btn'); await p.waitForTimeout(600);
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
-  await p.fill('#fk-note', 'Mock store note'); await p.click('text=Save note');
+  await p.fill('#fk-ask', 'Why does the boulder go off the screen?'); await p.click('text=Ask Claude');
+  await p.waitForFunction(() => document.querySelectorAll('.fk-claude').length === 1 && !/Thinking/.test(document.querySelector('.fk-claude').textContent));
+  const ans = await p.textContent('.fk-claude'); const call = await p.evaluate(() => __calls[0]);
+  ok('Chat answers using the picture and the game rules', /checkpoints/.test(ans) && call.images === 1, ans);
+  await p.fill('#fk-ask', 'And how would you fix it?'); await p.click('text=Ask Claude');
+  await p.waitForFunction(() => document.querySelectorAll('.fk-claude').length === 2 && !/Thinking/.test(document.querySelectorAll('.fk-claude')[1].textContent));
+  ok('Follow-up question carries the earlier conversation', (await p.evaluate(() => __calls[1].n)) === 5);
+  await p.click('text=Save note');
   await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });
-  const st = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { n: __mock.docs.size, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, hasPic: v && 'picture' in v, launches: v && v.game.launches.length }; });
+  const st = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { n: __mock.docs.size, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, hasPic: v && 'picture' in v, launches: v && v.game.launches.length, chat: v && v.chat.length }; });
   ok('Note saved in the page store, picture stored separately', st.n === 1 && st.pics === 1 && !!st.pictureId && !st.hasPic, JSON.stringify(st));
+  ok('Conversation saved with the note', st.chat === 4);
   await p.waitForTimeout(200);
   ok('Waiting count shows 1', (await p.textContent('#fk-badge')) === '1');
   await p.click('#fk-btn'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
