@@ -11,7 +11,7 @@
   'use strict';
   var S = global.FeedbackKitSettings || {};
   if (S.developmentFlag !== true) return;                                         // GEN-001
-  var KIT_VERSION = '0.2';
+  var KIT_VERSION = '0.3';
   var OWNER = 'Owner';                                                            // no personal name anywhere in the kit
   var NOTE_LIMIT = 2000;
   var DRAFT_KEY = 'feedbackkit-draft-' + (S.appId || 'app');
@@ -339,6 +339,7 @@
         row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));
         row.appendChild(el('button', { onclick: function () { answer(false); } }, 'Not fixed'));
       }
+      row.appendChild(el('button', { onclick: function () { exportOne(n, out); } }, 'Export this note'));   // HND-002
       row.appendChild(el('button', { onclick: function () {
         ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
           if (!y) return;
@@ -349,35 +350,158 @@
     });
     view.appendChild(el('button', { onclick: function () { exportAll(out); } }, 'Export all notes'));
     view.appendChild(el('button', { onclick: function () { copyAll(out); } }, 'Copy all notes'));
+    view.appendChild(el('button', { onclick: function () { pickRestoreFile(out, view); } }, 'Restore notes from a file'));
     view.appendChild(el('button', { onclick: function () { view.remove(); } }, 'Back'));
     view.appendChild(out);
     var old = box.querySelector('#fk-saved'); if (old) old.remove();
     box.appendChild(view);
     view.scrollIntoView();
   }
-  function exportText() {
-    return platform.store.list().then(function (notes) {
-      return Promise.all(notes.map(function (n) { return platform.store.withPicture ? platform.store.withPicture(n) : n; })) // HND-003
-        .then(function (full) {
-          return JSON.stringify({ exportedBy: 'Feedback Kit ' + KIT_VERSION, app: S.appName, exported: isoLocal(new Date()), notes: full }, null, 1);
-        });
+  // ---------- F7 export and restore: one ZIP file, readable anywhere (HND-002 to HND-012) ----------
+  var CRC = (function () { var c, tab = []; for (var n = 0; n < 256; n++) { c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tab[n] = c >>> 0; } return tab; })();
+  function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function utf8(s) { return new TextEncoder().encode(s); }
+  function zipBuild(files) {                                                        // stored (uncompressed) ZIP, opens on any computer
+    var parts = [], central = [], off = 0, now = new Date();
+    var dt = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+    var dd = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+    files.forEach(function (f) {
+      var name = utf8(f.name), data = f.bytes, crc = crc32(data);
+      var h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint16(10, dt, true); h.setUint16(12, dd, true); h.setUint32(14, crc, true); h.setUint32(18, data.length, true);
+      h.setUint32(22, data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+      parts.push(new Uint8Array(h.buffer), name, data);
+      var c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+      c.setUint16(12, dt, true); c.setUint16(14, dd, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint16(28, name.length, true); c.setUint32(42, off, true);
+      central.push(new Uint8Array(c.buffer), name);
+      off += 30 + name.length + data.length;
+    });
+    var csize = central.reduce(function (a, b) { return a + b.length; }, 0);
+    var e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+    e.setUint32(12, csize, true); e.setUint32(16, off, true);
+    var all = parts.concat(central, [new Uint8Array(e.buffer)]), total = all.reduce(function (a, b) { return a + b.length; }, 0);
+    var out = new Uint8Array(total), p = 0; all.forEach(function (b) { out.set(b, p); p += b.length; });
+    return out;
+  }
+  function zipRead(u8) {                                                            // reads ZIPs made by this kit (stored entries)
+    var v = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), i = u8.length - 22;
+    while (i >= 0 && v.getUint32(i, true) !== 0x06054b50) i--;
+    if (i < 0) throw new Error('it isn\'t a ZIP file');
+    var n = v.getUint16(i + 10, true), p = v.getUint32(i + 16, true), files = {};
+    for (var k = 0; k < n; k++) {
+      if (v.getUint32(p, true) !== 0x02014b50) throw new Error('the file is damaged');
+      var method = v.getUint16(p + 10, true), crc = v.getUint32(p + 16, true), size = v.getUint32(p + 20, true);
+      var nlen = v.getUint16(p + 28, true), xlen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true), loc = v.getUint32(p + 42, true);
+      var name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nlen));
+      if (method !== 0) throw new Error('it wasn\'t made by the Feedback Kit');
+      var start = loc + 30 + v.getUint16(loc + 26, true) + v.getUint16(loc + 28, true), data = u8.subarray(start, start + size);
+      if (data.length !== size || crc32(data) !== crc) throw new Error('the file is damaged');
+      files[name] = data; p += 46 + nlen + xlen + clen;
+    }
+    return files;
+  }
+  function b64ToU8(b) { var s = atob(b), a = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
+  function u8ToB64(a) { var s = '', i, step = 0x8000; for (i = 0; i < a.length; i += step) s += String.fromCharCode.apply(null, a.subarray(i, i + step)); return btoa(s); }
+  function fullNotes(notes) {
+    return Promise.all(notes.map(function (n) { return platform.store.withPicture ? platform.store.withPicture(n) : Promise.resolve(n); }));
+  }
+  function buildZip(notes) {                                                        // HND-003, HND-010
+    return fullNotes(notes).then(function (full) {
+      var files = [], records = [], missing = [];
+      full.forEach(function (n) {
+        var r = JSON.parse(JSON.stringify(n)), pic = r.picture; delete r.picture;
+        r.pictureFile = '';
+        if (pic && /^data:image\/(jpeg|png);base64,/.test(pic)) {
+          r.pictureFile = 'pictures/' + r.id + '.jpg';
+          files.push({ name: r.pictureFile, bytes: b64ToU8(pic.split(',')[1]) });
+        } else if (r.pictureId || /pending|failed/.test(r.pictureStatus || '')) missing.push(r.id + ' (' + (r.pictureStatus || 'picture missing') + ')');
+        records.push(r);
+      });
+      var stamp = isoLocal(new Date());
+      var readme = 'Feedback Kit ' + KIT_VERSION + ' export from ' + S.appName + ', made ' + stamp + '.\n\n' +
+        'notes.json holds ' + records.length + ' note(s) in the kit\'s record format, version 1. Each note\'s picture, where there is one, is in the pictures folder, named by note ID, and the note\'s "pictureFile" gives its name.\n' +
+        'Give this file to any AI or person who is helping with the app. It can also be loaded back into the app with "Restore notes from a file".\n' +
+        (missing.length ? '\nNotes whose picture is missing or still uploading:\n' + missing.map(function (m) { return '- ' + m; }).join('\n') + '\n' : '\nEvery note\'s picture is included.\n');
+      files.unshift({ name: 'read-me.txt', bytes: utf8(readme) });
+      files.unshift({ name: 'notes.json', bytes: utf8(JSON.stringify({ format: '1', exportedBy: 'Feedback Kit ' + KIT_VERSION, app: S.appName, appId: S.appId, exported: stamp, notes: records }, null, 1)) });
+      return zipBuild(files);
     });
   }
-  function exportAll(out) {                                                         // HND-002 (one JSON file in this test build, not ZIP)
-    var name = S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.json';
-    exportText().then(function (text) { return platform.saveFile(name, text); }).then(function (m) {
+  function saveZip(name, out, notes) {                                              // HND-002, HND-005, HND-006, HND-015
+    buildZip(notes).then(function (bytes) { return platform.saveFile(name, new Blob([bytes], { type: 'application/zip' })); }).then(function (m) {
       out.textContent = m || ('Exported "' + name + '".');
-    }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; }); // HND-005, HND-015
+    }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; });
+  }
+  function exportAll(out) {
+    platform.store.list().then(function (notes) { saveZip(S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.zip', out, notes); });
+  }
+  function exportOne(n, out) { saveZip(S.appName + ' note ' + n.id + '.zip', out, [n]); }
+  function exportText() {                                                           // "Copy all notes": words and facts, pictures left out
+    return platform.store.list().then(function (notes) {
+      var slim = notes.map(function (n) { var c = JSON.parse(JSON.stringify(n)); if (c.picture) c.picture = '(picture left out: use Export to include it)'; return c; });
+      return JSON.stringify({ exportedBy: 'Feedback Kit ' + KIT_VERSION, app: S.appName, exported: isoLocal(new Date()), notes: slim }, null, 1);
+    });
   }
   function copyAll(out) {
     exportText().then(function (text) {
-      var done = function () { out.textContent = 'All notes copied. Paste them into your next chat with the developer AI.'; };
+      var done = function () { out.textContent = 'All notes copied, without their pictures. Paste them into your next chat with the developer AI.'; };
       var fail = function (err) { out.textContent = 'Copying didn\'t work here (' + (err && err.message || 'blocked') + ').'; };
       try {
         if (global.navigator.clipboard && global.navigator.clipboard.writeText) global.navigator.clipboard.writeText(text).then(done, fail);
         else fail();
       } catch (err) { fail(err); }
     });
+  }
+  function checkRestore(u8) {                                                       // HND-007: check the whole file first
+    var files = zipRead(u8);
+    if (!files['notes.json']) throw new Error('it has no notes.json');
+    var data;
+    try { data = JSON.parse(new TextDecoder().decode(files['notes.json'])); } catch (e) { throw new Error('its notes.json is damaged'); }
+    if (data.format !== '1') throw new Error('it is from an unsupported format version (' + data.format + ')');
+    if (S.appId && data.appId && data.appId !== S.appId) throw new Error('it holds notes from another app (' + cut(data.app, 60) + ')');
+    if (!Array.isArray(data.notes)) throw new Error('it holds no list of notes');
+    data.notes.forEach(function (n, i) {
+      if (!n || typeof n.id !== 'string' || !n.id || typeof n.created !== 'string' || typeof n.revision !== 'number') throw new Error('note ' + (i + 1) + ' is incomplete');
+      if (n.pictureFile && !files[n.pictureFile]) throw new Error('the picture for note ' + (i + 1) + ' is missing');
+    });
+    return { notes: data.notes, files: files };
+  }
+  function restoreBytes(u8) {                                                       // HND-011, HND-012
+    var pack;
+    try { pack = checkRestore(u8); } catch (e) { return Promise.reject(new Error('This file can\'t be restored: ' + e.message + '. Nothing was changed.')); }
+    return platform.store.list().then(function (have) {
+      var ids = {}; have.forEach(function (n) { ids[n.id] = true; });
+      var added = 0, kept = 0, chain = Promise.resolve();
+      pack.notes.forEach(function (r) {
+        chain = chain.then(function () {
+          if (ids[r.id]) { kept++; return; }
+          return Promise.resolve(platform.store.isDeleted ? platform.store.isDeleted(r.id) : false).then(function (gone) {
+            if (gone) { kept++; return; }
+            var n = JSON.parse(JSON.stringify(r)), f = n.pictureFile; delete n.pictureFile; delete n.pictureId;
+            n.picture = f ? 'data:image/jpeg;base64,' + u8ToB64(pack.files[f]) : '';
+            n.history = (n.history || []).concat([{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'restored from a file' }]);
+            return platform.store.save(n).then(function () { added++; ids[r.id] = true; });
+          });
+        });
+      });
+      return chain.then(function () { return 'Restored ' + added + ' notes. ' + kept + ' were already here and were left as they are.'; });
+    });
+  }
+  function pickRestoreFile(out, view) {                                             // HND-004
+    var input = el('input', { type: 'file', accept: '.zip,application/zip', style: 'display:none' });
+    input.addEventListener('change', function () {
+      var file = input.files && input.files[0]; input.remove();
+      if (!file) return;                                                            // cancelled: nothing changes
+      out.textContent = 'Restoring…';
+      file.arrayBuffer().then(function (buf) { return restoreBytes(new Uint8Array(buf)); }).then(function (msgText) {
+        updateBadge(); view.remove(); showSaved(); toast(msgText);
+      }, function (err) { out.textContent = err.message; });
+    });
+    doc.body.appendChild(input); input.click();
   }
 
   function closeKit() {
@@ -426,6 +550,8 @@
     mode: function () { return mode; },
     notes: function () { return platform ? platform.store.list() : Promise.resolve([]); },
     exportText: function () { return exportText(); },
+    exportZip: function () { return platform.store.list().then(buildZip); },          // for tests and the pick-up chat
+    restoreZip: function (u8) { return restoreBytes(u8); },
     errors: function () { return kitErrors.slice(); }
   };
   // Start after every connector script has loaded.

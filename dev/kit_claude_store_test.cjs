@@ -24,6 +24,8 @@ const mock = (owner) => `
   sample.limits = async () => ({ images: true });
   window.__calls = calls;
   window.__mock = { docs, blobs, saved };
+  const realFetch = window.fetch.bind(window);                                     // the page serves stored pictures at /_blob/<id>
+  window.fetch = (u, o) => { const id = String(u).split('/_blob/')[1]; return id && blobs.has(id) ? Promise.resolve(new Response(blobs.get(id))) : realFetch(u, o); };
   window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user, sample }[name] || null), 50)) };
 })();`;
 (async () => {
@@ -58,8 +60,8 @@ const mock = (owner) => `
   ok('Waiting count shows 1', (await p.textContent('#fk-badge')) === '1');
   await p.click('#fk-btn'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
   await p.click('text=Export all notes'); await p.waitForTimeout(500);
-  const ex = await p.evaluate(() => __mock.saved.map(s => ({ f: s.filename, notes: JSON.parse(s.data).notes.length })));
-  ok('Export goes through the download permission', ex.length === 1 && ex[0].notes === 1, JSON.stringify(ex));
+  const ex = await p.evaluate(async () => { const s = __mock.saved[0]; const u8 = new Uint8Array(await s.data.arrayBuffer()); window.__zip = u8; return { count: __mock.saved.length, f: s.filename, blob: s.data instanceof Blob, zip: u8[0] === 0x50 && u8[1] === 0x4b, size: u8.length }; });
+  ok('Export is a ZIP through the download permission, with the stored picture inside', ex.count === 1 && ex.blob && ex.zip && /notes \d{4}-\d{2}-\d{2}\.zip$/.test(ex.f) && ex.size > 20000, JSON.stringify(ex));
   await p.evaluate(async () => { const k = [...__mock.docs.keys()][0]; const v = __mock.docs.get(k); v.status = 'fixed in development'; v.history.push({ who: 'Claude', field: 'status', action: 'changed' }); });
   // Two devices: the list is shown, then another device changes the note before the owner answers.
   await p.click('#fk-saved button:has-text("Back")'); await p.click('text=Saved notes'); await p.waitForSelector('text=Yes, fixed');
@@ -75,6 +77,8 @@ const mock = (owner) => `
   await p.waitForTimeout(400);
   const del = await p.evaluate(() => ({ n: __mock.docs.size, pics: __mock.blobs.size }));
   ok('Delete asks in the panel, then removes the note and its picture', del.n === 0 && del.pics === 0, JSON.stringify(del));
+  const rs = await p.evaluate(async () => { const m = await FeedbackKit.restoreZip(window.__zip); const v = [...__mock.docs.values()][0]; return { m, n: __mock.docs.size, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, chat: v && v.chat.length }; });
+  ok('Restore puts the note back in the page store and its picture back in the picture store', rs.n === 1 && rs.pics === 1 && !!rs.pictureId && rs.chat === 4 && /^Restored 1 notes/.test(rs.m), JSON.stringify(rs));
   ok('No page errors', errs.length === 0, errs.join('; '));
   await b.close(); console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
 })();

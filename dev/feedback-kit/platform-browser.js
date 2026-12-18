@@ -39,11 +39,11 @@
         name: 'this browser only',
         store: store,
         isOwner: function () { return Promise.resolve(S.allowWithoutIdentityCheck === true); },
-        saveFile: function (name, text) {
+        saveFile: function (name, data) {
           var a = document.createElement('a');
-          a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+          a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type: 'application/json' }));
           a.download = name; document.body.appendChild(a); a.click(); a.remove();
-          return Promise.resolve('Export started: "' + name + '". If no file appears, use "Copy all notes" instead.');
+          return Promise.resolve('Export started: "' + name + '". If no file appears, use "Copy all notes" instead (it leaves out the pictures).');
         },
         ask: null                                                                        // no AI chat without a platform that offers one
       };

@@ -61,8 +61,33 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=Export all notes')]);
   const out = path.join(os.tmpdir(), dl.suggestedFilename());
   await dl.saveAs(out);
-  check('Export file produced', fs.existsSync(out), dl.suggestedFilename());
+  check('Export file produced as a ZIP', fs.existsSync(out) && /notes \d{4}-\d{2}-\d{2}\.zip$/.test(dl.suggestedFilename()), dl.suggestedFilename());
+  // An independent program must be able to open it (HND-003): Python's own ZIP reader.
+  const listing = execFileSync('python3', ['-c', 'import zipfile,sys,json; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; n=json.loads(z.read("notes.json")); print(sorted(z.namelist())); print(len(n["notes"]), n["notes"][0]["pictureFile"], len(z.read(n["notes"][0]["pictureFile"])))', out], { encoding: 'utf8' });
+  check('ZIP opens elsewhere with notes, picture and read-me', /notes\.json/.test(listing) && /read-me\.txt/.test(listing) && /pictures\/n/.test(listing), listing.trim().replace(/\n/g, ' | '));
+  const [dl1] = await Promise.all([page.waitForEvent('download'), page.click('text=Export this note')]);
+  check('Single note exported', / note n[a-z0-9]+\.zip$/.test(dl1.suggestedFilename()), dl1.suggestedFilename());
   await page.click('#fk-box > button:has-text("Close")');
+
+  // Restore (HND-004, HND-007, HND-011, HND-012): delete the note, restore it, restore again, try a damaged file.
+  const zipB64 = fs.readFileSync(out).toString('base64');
+  const rt = await page.evaluate(async (b64) => {
+    const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const before = JSON.stringify((await FeedbackKit.notes()).map(n => [n.id, n.note, n.picture.length]));
+    localStorage.setItem('feedbackkit-notes-felt-castle-siege', '[]');
+    const m1 = await FeedbackKit.restoreZip(u8);
+    const after = await FeedbackKit.notes();
+    const same = JSON.stringify(after.map(n => [n.id, n.note, n.picture.length])) === before;
+    const m2 = await FeedbackKit.restoreZip(u8);
+    const bad = u8.slice(); bad[200] ^= 255;
+    let m3 = ''; try { await FeedbackKit.restoreZip(bad); } catch (e) { m3 = e.message; }
+    const count = (await FeedbackKit.notes()).length;
+    return { m1, same, m2, m3, count, last: after[0].history.slice(-1)[0].action };
+  }, zipB64);
+  check('Restore brings back the note and its picture unchanged', rt.same && /^Restored 1 notes\. 0 were/.test(rt.m1), rt.m1);
+  check('Restore records it in the history', rt.last === 'restored from a file');
+  check('Restoring again changes nothing', /^Restored 0 notes\. 1 were already here/.test(rt.m2) && rt.count === 1, rt.m2);
+  check('A damaged file is refused with nothing changed', /can't be restored: .*Nothing was changed\./.test(rt.m3) && rt.count === 1, rt.m3);
 
   // Replay the exported note against the game's own rules.
   const rep = execFileSync('node', [path.join(__dirname, 'replay_notes.cjs'), out], { encoding: 'utf8' });

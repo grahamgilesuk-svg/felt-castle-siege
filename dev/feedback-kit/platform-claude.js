@@ -100,9 +100,9 @@
           name: 'Claude page store',
           store: makeStore(db, r[2]),
           isOwner: function () { return user ? user.isOwner().then(function (v) { return v === true; }, function () { return false; }) : Promise.resolve(false); }, // ARC-010
-          saveFile: function (name, text) {                                         // ARC-011
+          saveFile: function (name, data) {                                         // ARC-011: a Blob or text
             if (!downloads) return Promise.reject(new Error('downloads unavailable'));
-            return downloads.save({ filename: name, data: text }).then(function () { return 'Exported "' + name + '".'; });
+            return downloads.save({ filename: name, data: data }).then(function () { return 'Exported "' + name + '".'; });
           },
           ask: makeAsk(r[4]),
           aiName: 'Claude',

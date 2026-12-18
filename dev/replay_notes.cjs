@@ -1,5 +1,5 @@
 // Replays every game note in a Feedback Kit export against src/core.js and reports the replay level.
-// Usage: node dev/replay_notes.cjs "<exported notes file>.json"
+// Usage: node dev/replay_notes.cjs "<exported notes file>.zip" (or an older .json export)
 // Exact      = the replayed state at the frozen step matches the recorded snapshot exactly.
 // Equivalent = same blocks alive/destroyed and state, positions within 0.5 px.
 // Diagnostic only = anything else (the evidence is still printed).
@@ -39,7 +39,20 @@ function level(a, b) {
   }
   return 'Equivalent';
 }
-const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+function readExport(f) {                                   // a kit 0.3 ZIP export, or an older JSON export
+  const buf = fs.readFileSync(f);
+  if (buf.readUInt32LE(0) !== 0x04034b50) return JSON.parse(buf.toString('utf8'));
+  let i = buf.length - 22; while (i >= 0 && buf.readUInt32LE(i) !== 0x06054b50) i--;
+  const n = buf.readUInt16LE(i + 10); let p = buf.readUInt32LE(i + 16);
+  for (let k = 0; k < n; k++) {
+    const size = buf.readUInt32LE(p + 20), nlen = buf.readUInt16LE(p + 28), xlen = buf.readUInt16LE(p + 30), clen = buf.readUInt16LE(p + 32), loc = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nlen);
+    if (name === 'notes.json') { const s = loc + 30 + buf.readUInt16LE(loc + 26) + buf.readUInt16LE(loc + 28); return JSON.parse(buf.toString('utf8', s, s + size)); }
+    p += 46 + nlen + xlen + clen;
+  }
+  throw new Error('no notes.json in ' + f);
+}
+const data = readExport(file);
 let n = 0;
 for (const note of data.notes || []) {
   if (!note.game) continue; n++;
