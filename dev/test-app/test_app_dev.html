@@ -366,6 +366,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   var css = '#fk-btn{position:fixed;left:16px;bottom:96px;width:56px;height:56px;border-radius:50%;background:#e8508a;color:#fff;border:3px solid #fff;font:bold 24px sans-serif;z-index:99998;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}' +
     '#fk-btn.fk-in{position:absolute;left:auto;right:12px;top:12px;bottom:auto}' +
     '@media (min-width:700px){#fk-btn{width:64px;height:64px;font-size:28px}}' +
+    '#fk-btn.fk-tab{width:44px;height:44px;left:0;border:0;border-radius:0;box-shadow:none;font-size:0;background:linear-gradient(to right,#e8508a 0,#e8508a 12px,transparent 12px)}#fk-btn.fk-tab #fk-badge{display:none!important}' +
     '#fk-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;border-radius:10px;background:#222;color:#fff;font:12px/20px sans-serif;padding:0 4px}' +
     '#fk-panel{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;font:15px/1.4 -apple-system,Segoe UI,sans-serif;color:#222}' +
     '#fk-box{background:#fffdf8;margin:12px;padding:14px;border-radius:12px;max-width:720px;width:100%}' +
@@ -379,7 +380,13 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     '.fk-row{display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:8px 0}.fk-row img{width:64px;height:36px;object-fit:cover;border-radius:4px}';
   doc.head.appendChild(el('style', null, css));
 
-  var button = el('button', { id: 'fk-btn', 'aria-label': 'Report something about this screen', onclick: openKit }, '✎'); // OPN-001, OPN-002
+  var HIDE_KEY = 'feedbackkit-hidden-' + (S.appId || 'app');
+  var button = el('button', { id: 'fk-btn', 'aria-label': 'Report something about this screen', onclick: function () { if (button.classList.contains('fk-tab')) setHidden(false); else openKit(); } }, '✎'); // OPN-001, OPN-002
+  function setHidden(h) {                                                          // OPN-005, OPN-008: remembered on this device
+    button.classList.toggle('fk-tab', h);
+    button.setAttribute('aria-label', h ? 'Show the feedback button' : 'Report something about this screen');
+    try { if (h) global.localStorage.setItem(HIDE_KEY, '1'); else global.localStorage.removeItem(HIDE_KEY); } catch (e) {}
+  }
   var badge = el('span', { id: 'fk-badge' });
   button.appendChild(badge);
   var panel = null, session = null, opening = false;
@@ -446,34 +453,14 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     toast('The feedback panel couldn\'t open. Please try again.');                // OPN-010
   }
 
-  var drawCanvas, strokes = [], current = null, kind = 'problem', noteBox, msg, saveBtnRef = null, saving = false;
+  var drawCanvas, strokes = [], current = null, kind = 'problem', noteBox, expBox = null, severity = '', msg, saveBtnRef = null, saving = false, EXP_LIMIT = 1000;
   function buildPanel() {
     strokes = []; kind = 'problem'; drawCanvas = null;
     panel = el('div', { id: 'fk-panel', tabindex: '-1', role: 'dialog', 'aria-label': 'Feedback' });
     var box = el('div', { id: 'fk-box' });
     panel.appendChild(box);
-    if (session.picture) {
-      var picWrap = el('div', { id: 'fk-pic' });
-      drawCanvas = el('canvas');
-      var img = new Image();
-      img.onload = function () { drawCanvas.width = img.width; drawCanvas.height = img.height; drawCanvas._img = img; redraw(); };
-      img.src = session.picture;
-      picWrap.appendChild(drawCanvas);
-      drawCanvas.addEventListener('pointerdown', penDown);
-      drawCanvas.addEventListener('pointermove', penMove);
-      global.addEventListener('pointerup', penUp);
-      box.appendChild(picWrap);
-      var tools = el('div', null);
-      tools.appendChild(el('button', { class: 'fk-on' }, 'Pen'));
-      tools.appendChild(el('button', { onclick: function () { strokes.pop(); redraw(); } }, 'Undo'));
-      tools.appendChild(el('button', { onclick: function () { if (!strokes.length) return; ask(box, 'Remove all your drawing?', 'Remove', 'Keep').then(function (y) { if (y) { strokes = []; redraw(); } }); } }, 'Clear'));
-      box.appendChild(tools);
-      if (session.capture.result === 'known incomplete') box.appendChild(el('div', { class: 'fk-small' }, 'Some parts of the screen may be missing from this picture: ' + (session.capture.skipped || []).join(', ') + '.'));
-    } else {
-      box.appendChild(el('div', { class: 'fk-msg' }, session.capture && session.capture.result === 'withheld' ?
-        'The picture wasn\'t kept because private parts of the screen couldn\'t be covered. Your note and where you were will still be saved.' :   // PRV-054
-        'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
-    }
+    var picArea = el('div', { id: 'fk-picarea' }); box.appendChild(picArea);
+    renderPicture(picArea, box);
     var kinds = el('div', null);
     var bP = el('button', { class: 'fk-on', onclick: function () { kind = 'problem'; bP.className = 'fk-on'; bI.className = ''; } }, 'Problem');
     var bI = el('button', { onclick: function () { kind = 'idea'; bI.className = 'fk-on'; bP.className = ''; } }, 'New idea');
@@ -485,15 +472,16 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     function showWarnings() {                                                       // PRV-042: a line, nothing more
       warn.textContent = '';
       if (!SENS) return;
-      PV.find(noteBox.value, S).forEach(function (d) {
+      PV.find(noteBox.value + '\n' + (expBox ? expBox.value : ''), S).forEach(function (d) {
         var line = el('div', { class: 'fk-small' }, 'This may be a private detail: ' + d.text + ' ');
         line.appendChild(el('button', { onclick: function () { removeDetail(d.text); } }, 'Remove'));
         warn.appendChild(line);
       });
     }
     function removeDetail(detail) {                                                 // PRV-026, PRV-028, PRV-029
-      noteBox.value = PV.remove(noteBox.value, detail);
-      try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
+      if (noteBox.value.indexOf(detail) >= 0) noteBox.value = PV.remove(noteBox.value, detail);
+      else if (expBox) expBox.value = PV.remove(expBox.value, detail);
+      try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); if (expBox) global.localStorage.setItem(DRAFT_KEY + '-expected', expBox.value); } catch (e) {}
       session.removals = (session.removals || 0) + 1;
       showWarnings();
       if (session.chat.length) warn.appendChild(el('div', { class: 'fk-small' }, 'Anything already sent to ' + (platform.aiName || 'the AI') + ' can\'t be taken back.'));   // CHT-012
@@ -504,9 +492,31 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
       var left = NOTE_LIMIT - noteBox.value.length;
       counter.textContent = left < 0 ? 'Your note is ' + (-left) + ' characters over the limit. Shorten it to save.' : (left <= 200 ? left + ' characters left' : '');
-      saveBtn.disabled = left < 0;
+      saveBtn.disabled = left < 0 || (expBox && EXP_LIMIT - expBox.value.length < 0);
     });
     box.appendChild(noteBox); box.appendChild(counter); box.appendChild(warn);
+    box.appendChild(el('label', { for: 'fk-expected' }, 'What did you expect? (optional)'));                  // EXP-002
+    expBox = el('textarea', { id: 'fk-expected', style: 'min-height:56px' });
+    try { expBox.value = global.localStorage.getItem(DRAFT_KEY + '-expected') || ''; } catch (e) {}
+    var expCounter = el('div', { class: 'fk-small' });
+    expBox.addEventListener('input', function () {
+      clearTimeout(warnTimer); warnTimer = setTimeout(showWarnings, 2000);
+      try { global.localStorage.setItem(DRAFT_KEY + '-expected', expBox.value); } catch (e) {}
+      var left = EXP_LIMIT - expBox.value.length;                                       // EXP-003, EXP-014, EXP-019
+      expCounter.textContent = left < 0 ? 'Your note is ' + (-left) + ' characters over the limit. Shorten it to save.' : (left <= 200 ? left + ' characters left' : '');
+      saveBtn.disabled = left < 0 || NOTE_LIMIT - noteBox.value.length < 0;
+    });
+    box.appendChild(expBox); box.appendChild(expCounter);
+    var sev = el('div', null); severity = '';
+    ['Stops me', 'Annoying', 'Cosmetic'].forEach(function (label) {                   // EXP-012: optional, tap again to clear
+      var b = el('button', { onclick: function () {
+        severity = severity === label ? '' : label;
+        Array.prototype.forEach.call(sev.children, function (x) { x.className = x.textContent === severity ? 'fk-on' : ''; });
+      } }, label);
+      sev.appendChild(b);
+    });
+    box.appendChild(el('div', { class: 'fk-small' }, 'How bad is it? (optional)')); box.appendChild(sev);
+    if (expBox.value) expBox.dispatchEvent(new Event('input'));
     if (noteBox.value) setTimeout(showWarnings, 0);                                // a kept draft put back (PRV-042)
     if (platform.ask) buildChat(box);
     msg = el('div', { class: 'fk-msg', role: 'status' });
@@ -516,21 +526,95 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     box.appendChild(saveBtn);
     box.appendChild(el('button', { onclick: showSaved }, 'Saved notes'));
     box.appendChild(el('button', { onclick: function () {
-      var dirty = noteBox.value.trim() || strokes.length || session.chat.length;
+      var dirty = noteBox.value.trim() || (expBox && expBox.value.trim()) || strokes.length || session.chat.length;
       if (!dirty) { closeKit(); return; }
       ask(box, 'Discard this note?', 'Discard', 'Keep editing').then(function (y) { if (y) { clearDraft(); closeKit(); } });   // EXP-008
     } }, 'Close'));
+    box.appendChild(el('button', { onclick: function () {
+      var dirty = noteBox.value.trim() || (expBox && expBox.value.trim()) || strokes.length || session.chat.length;
+      var go = function () { setHidden(true); closeKit(); };
+      if (!dirty) { go(); return; }
+      ask(box, 'Discard this note?', 'Discard', 'Keep editing').then(function (y) { if (y) { clearDraft(); go(); } });
+    } }, 'Hide button'));                                                              // OPN-005
     box.appendChild(el('div', { class: 'fk-small' }, (host.kind === 'game' ? 'Game ' + session.pauseStatus + '. ' : '') + 'Notes are kept in: ' + mode + '. Feedback Kit ' + KIT_VERSION + ' (test build).'));
     doc.body.appendChild(panel);
     panel.focus();
     if (noteBox.value) noteBox.dispatchEvent(new Event('input'));
   }
 
+  // ---------- the picture: drawing tools, flag, own screenshot (CAP-006 to CAP-018, EXP-001, EXP-013) ----------
+  var tool = 'pen';
+  function renderPicture(area, box) {
+    area.textContent = ''; drawCanvas = null;
+    if (session.picture) {
+      var picWrap = el('div', { id: 'fk-pic' });
+      drawCanvas = el('canvas');
+      var img = new Image();
+      img.onload = function () { drawCanvas.width = img.width; drawCanvas.height = img.height; drawCanvas._img = img; redraw(); };
+      img.src = session.picture;
+      picWrap.appendChild(drawCanvas);
+      drawCanvas.addEventListener('pointerdown', penDown);
+      drawCanvas.addEventListener('pointermove', penMove);
+      global.addEventListener('pointerup', penUp);
+      area.appendChild(picWrap);
+      var tools = el('div', null);
+      var bPen = el('button', { class: tool === 'pen' ? 'fk-on' : '', onclick: function () { tool = 'pen'; bPen.className = 'fk-on'; bArrow.className = ''; } }, 'Pen');
+      var bArrow = el('button', { class: tool === 'arrow' ? 'fk-on' : '', onclick: function () { tool = 'arrow'; bArrow.className = 'fk-on'; bPen.className = ''; } }, 'Arrow');
+      tools.appendChild(bPen); tools.appendChild(bArrow);
+      tools.appendChild(el('button', { onclick: function () { strokes.pop(); redraw(); } }, 'Undo'));            // EXP-017
+      tools.appendChild(el('button', { onclick: function () { if (!strokes.length) return; ask(box, 'Remove all your drawing?', 'Remove', 'Keep').then(function (y) { if (y) { strokes = []; redraw(); } }); } }, 'Clear'));   // EXP-018
+      area.appendChild(tools);
+      if (session.capture.result === 'known incomplete') area.appendChild(el('div', { class: 'fk-small' }, 'Some parts of the screen may be missing from this picture: ' + (session.capture.skipped || []).join(', ') + '.'));   // CAP-013
+      if (session.capture.result === 'own screenshot') area.appendChild(el('div', { class: 'fk-small' }, 'Check your screenshot for private details before saving.'));   // CAP-017
+      else {
+        var flag = el('label', { class: 'fk-small', style: 'display:flex;align-items:center;gap:8px;min-height:44px' });
+        var tick = el('input', { type: 'checkbox', style: 'width:24px;height:24px' });
+        tick.checked = !!session.flagged; tick.addEventListener('change', function () { session.flagged = tick.checked; });
+        flag.appendChild(tick); flag.appendChild(doc.createTextNode('Picture doesn\'t match what I saw'));          // CAP-006
+        area.appendChild(flag);
+      }
+    } else {
+      area.appendChild(el('div', { style: 'background:#ccc;padding:28px;text-align:center;border-radius:6px' }, 'No picture'));   // EXP-013
+      area.appendChild(el('div', { class: 'fk-msg' }, session.capture && session.capture.result === 'withheld' ?
+        'The picture wasn\'t kept because private parts of the screen couldn\'t be covered. Your note and where you were will still be saved.' :   // PRV-054
+        'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));   // CAP-005
+    }
+    var own = el('button', { onclick: function () { chooseOwn(area, box); } }, 'Use my own screenshot');       // CAP-007
+    area.appendChild(own);
+    var ownMsg = el('div', { class: 'fk-msg', id: 'fk-ownmsg' }); area.appendChild(ownMsg);
+  }
+  function chooseOwn(area, box) {
+    var input = el('input', { type: 'file', accept: 'image/jpeg,image/png', style: 'display:none' });
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0]; input.remove();
+      if (!f) return;                                                                 // CAP-015: cancel changes nothing
+      var say = function (m) { var o = doc.getElementById('fk-ownmsg'); if (o) o.textContent = m; };
+      if (!/^image\/(jpeg|png)$/.test(f.type)) { say('Please choose a JPEG or PNG picture.'); return; }      // CAP-011, CAP-014
+      if (f.size > 10 * 1048576) { say('That picture is larger than 10 MB. Please choose a smaller one.'); return; }
+      var url = URL.createObjectURL(f), im = new Image();
+      im.onload = function () {
+        URL.revokeObjectURL(url);
+        var k = Math.min(1, 4096 / im.width, 4096 / im.height), c = doc.createElement('canvas');
+        c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        var use = function () {
+          session.picture = c.toDataURL('image/jpeg', 0.85); session.capture = { result: 'own screenshot' }; session.flagged = false;   // CAP-016, PRV-017
+          strokes = []; renderPicture(area, box);
+        };
+        if (strokes.length) ask(area, 'Replacing the picture will remove your drawing. Carry on?', 'Replace', 'Keep this picture').then(function (y) { if (y) use(); });   // CAP-018
+        else use();
+      };
+      im.onerror = function () { URL.revokeObjectURL(url); say('That picture couldn\'t be opened.'); };
+      im.src = url;
+    });
+    doc.body.appendChild(input); input.click();
+  }
+
   function pt(e) {
     var r = drawCanvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };   // EXP-016
   }
-  function penDown(e) { current = [pt(e)]; strokes.push(current); if (drawCanvas.setPointerCapture) drawCanvas.setPointerCapture(e.pointerId); }
+  function penDown(e) { current = [pt(e)]; current.type = tool; strokes.push(current); if (drawCanvas.setPointerCapture) drawCanvas.setPointerCapture(e.pointerId); }
   function penMove(e) { if (current) { current.push(pt(e)); redraw(); } }
   function penUp() { current = null; }
   function redraw() {
@@ -540,11 +624,18 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     g.strokeStyle = '#e8508a'; g.lineCap = 'round'; g.lineJoin = 'round';
     g.lineWidth = Math.max(4, W / 160);                                               // EXP-007
     strokes.forEach(function (s) {
+      if (s.type === 'arrow' && s.length > 1) {                                       // EXP-001, EXP-007: a straight arrow, tip at the end
+        var a = s[0], b = s[s.length - 1], ax = a.x * W, ay = a.y * H, bx = b.x * W, by = b.y * H, ang = Math.atan2(by - ay, bx - ax), hl = g.lineWidth * 4;
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by);
+        g.moveTo(bx, by); g.lineTo(bx - hl * Math.cos(ang - 0.5), by - hl * Math.sin(ang - 0.5));
+        g.moveTo(bx, by); g.lineTo(bx - hl * Math.cos(ang + 0.5), by - hl * Math.sin(ang + 0.5)); g.stroke();
+        return;
+      }
       g.beginPath(); s.forEach(function (p, i) { g[i ? 'lineTo' : 'moveTo'](p.x * W, p.y * H); }); g.stroke();
     });
   }
   function currentPicture() { return session.picture ? (strokes.length && drawCanvas && drawCanvas.width ? drawCanvas.toDataURL('image/jpeg', 0.85) : session.picture) : ''; }
-  function clearDraft() { try { global.localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
+  function clearDraft() { try { global.localStorage.removeItem(DRAFT_KEY); global.localStorage.removeItem(DRAFT_KEY + '-expected'); } catch (e) {} }   // EXP-015
 
   // ---------- Talk to an AI about the frozen moment ----------
   // The AI sees the picture and the facts the app's connection supplies, and may use the
@@ -618,7 +709,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   function saveNote(asWritten) {
     var words = noteBox.value;
     if (SENS && asWritten !== true && !saving) {                                    // PRV-024, PRV-025, PRV-055
-      var found = PV.find(words, S);
+      var found = PV.find(words + '\n' + (expBox ? expBox.value : ''), S);
       if (found.length) {
         var old = doc.getElementById('fk-check'); if (old) old.remove();
         var q = el('div', { id: 'fk-check', style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
@@ -629,7 +720,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
           q.appendChild(line);
         });
         q.appendChild(el('button', { class: 'fk-on', onclick: function () {
-          PV.find(noteBox.value, S).forEach(function (d) { session.removeDetail(d.text); });
+          PV.find(noteBox.value + '\n' + (expBox ? expBox.value : ''), S).forEach(function (d) { session.removeDetail(d.text); });
           q.remove(); saveNote(true);
         } }, 'Remove all and save'));
         q.appendChild(el('button', { onclick: function () { q.remove(); saveNote(true); } }, 'Save as written'));
@@ -638,16 +729,16 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         return;
       }
     }
-    if (!words.trim() && !strokes.length && !session.chat.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
+    if (!words.trim() && !(expBox && expBox.value.trim()) && !strokes.length && !session.chat.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
     if (saving) return;                                                             // SAV-002
     saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
     var c = session.capture;
     var note = {
       format: '1', id: session.id, revision: 1, app: S.appName, appVersion: S.appVersion, kitVersion: KIT_VERSION,
-      kind: kind, note: words, created: isoLocal(new Date()),
+      kind: kind, note: words, expected: expBox ? expBox.value : '', severity: severity, created: isoLocal(new Date()),
       picture: currentPicture(),
       pictureStatus: c.result + (c.skipped && c.skipped.length ? ' (' + c.skipped.join(', ') + ')' : c.reason ? ' (' + c.reason + ')' : ''),
-      pictureFlagged: false, drawn: strokes.length > 0,
+      pictureFlagged: !!session.flagged, drawn: strokes.length > 0,
       waypoint: session.waypoint, chat: session.chat, status: 'waiting', reply: '', fixedIn: '',
       protection: SENS ? 'sensitive app' : 'ordinary app',                          // read by restore (PRV-048, PRV-074)
       history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
@@ -666,7 +757,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     }, function (err) {
       if (isTemporary(err)) {
         if (queuePut(note)) {                                                         // SAV-004: kept on the device
-          clearDraft(); session.chat = []; strokes = []; noteBox.value = '';
+          clearDraft(); session.chat = []; strokes = []; noteBox.value = ''; if (expBox) expBox.value = '';
           saveBtnRef.textContent = 'Waiting to save';
           msg.textContent = 'Waiting to save. The note is kept on this device and will save by itself when the connection is back. You can close the panel.';
           updateBadge();
@@ -689,6 +780,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     return q.concat(list);
   }
   function showSaved(message) {
+    if (typeof message !== 'string') message = '';                                    // a button press passes an event, not a message
     var box = panel.querySelector('#fk-box');
     platform.store.list().then(function (list) { renderSaved(box, withQueued(list), message); }, function (err) {
       renderSaved(box, withQueued([]), 'Saved notes couldn\'t be read (' + (err && (err.code || err.message)) + '). Only notes kept on this device are shown.');
@@ -710,6 +802,22 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       row.appendChild(summary);
       view.appendChild(row);
     });
+    var OLD = 90 * 24 * 3600 * 1000, now = Date.now();
+    var oldDone = list.filter(function (n) {
+      if (n.__queued || n.status !== 'done') return false;
+      var last = (n.history || []).filter(function (h) { return h.field === 'status' && h.new === 'done'; }).pop();
+      return last && now - Date.parse(last.date) > OLD;
+    });
+    if (oldDone.length) view.appendChild(el('button', { onclick: function () {
+      ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
+        if (!y) return;
+        var done = 0;
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; }, function () {}); }); }, Promise.resolve()).then(function () {
+          updateBadge(); view.remove();
+          showSaved(done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.');   // SAV-021
+        });
+      });
+    } }, 'Clear ' + oldDone.length + ' finished notes older than 90 days'));               // SAV-009, never automatic
     view.appendChild(el('button', { onclick: function () { exportAll(out); } }, 'Export all notes'));
     view.appendChild(el('button', { onclick: function () { copyAll(out); } }, 'Copy all notes'));
     view.appendChild(el('button', { onclick: function () { pickRestoreFile(out, view); } }, 'Restore notes from a file'));
@@ -841,6 +949,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     line('Versions', 'app ' + (n.appVersion || 'unavailable') + ' · kit ' + (n.kitVersion || 'unavailable'));
     line('Picture', n.pictureStatus || 'none');
     if (n.privacy) line('Privacy', n.privacy);                                     // PRV-032
+    if (n.pictureFlagged) line('Picture flag', 'Picture doesn\'t match what I saw');
     if (n.game) {                                                                   // LOOP-023
       line('Game package', n.game.packageStatus || 'unavailable'); line('Pause', n.game.pauseStatus || 'unavailable');
       line('Replay level', n.replayLevel || n.game.replayLevel || 'Not replayed yet');
@@ -993,6 +1102,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         if (owner !== true) { mode = 'hidden (viewer is not the owner)'; return; }    // GEN-003
         platform = p; mode = p.name;
         placeButton(); updateBadge();
+        try { if (global.localStorage.getItem(HIDE_KEY) === '1') setHidden(true); } catch (e) {}
         retryQueue(); setInterval(retryQueue, 30000);                                 // SAV-012
       });
     });
@@ -1212,6 +1322,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   var KEY = 'feedbackkit-notes-' + (S.appId || 'app'), DEL = 'feedbackkit-deleted-' + (S.appId || 'app');
   function markers() { try { return JSON.parse(global.localStorage.getItem(DEL) || '[]'); } catch (e) { return []; } }
   function list() { try { var v = global.localStorage.getItem(KEY); return v ? JSON.parse(v) : []; } catch (e) { return null; } }
+  function full() { var e = new Error('storage full'); e.code = 'quota_exceeded'; return e; }   // SAV-020
   function write(l) { try { global.localStorage.setItem(KEY, JSON.stringify(l)); return true; } catch (e) { return false; } }
   var store = {
     list: function () { var l = list(); return l === null ? Promise.reject(new Error('no device storage')) : Promise.resolve(l); },
@@ -1221,7 +1332,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
       if (markers().some(function (m) { return m.id === note.id; })) { var d = new Error('this note was deleted'); d.code = 'deleted'; return Promise.reject(d); } // SAV-019
       l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);           // SAV-002: same ID, no duplicate
-      return write(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
+      return write(l) ? Promise.resolve(note) : Promise.reject(full());
     },
     change: function (note, fields, check) {                                              // SAV-025
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
@@ -1231,7 +1342,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       if ((l[i].revision || 1) !== (note.revision || 1)) { var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; return Promise.reject(e); }
       for (var k in fields) l[i][k] = fields[k];
       l[i].revision = (l[i].revision || 1) + 1;
-      return write(l) ? Promise.resolve(l[i]) : Promise.reject(new Error('storage full'));
+      return write(l) ? Promise.resolve(l[i]) : Promise.reject(full());
     },
     remove: function (note) {                                                     // SAV-013, SAV-014
       var mk = markers(); mk.push({ id: note.id, deleted: new Date().toISOString() });

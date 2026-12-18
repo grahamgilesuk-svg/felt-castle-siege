@@ -1,7 +1,7 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.5 · matches save point S-31 and kit 0.3 with privacy
+**Date:** 18 December 2026 · Handover v1.6 · matches save point S-32 and kit 0.3 with privacy and the smaller features
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
@@ -27,10 +27,12 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_claude_store_test.cjs   # 26 kit chec
 CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit checks in the ordinary test app
 node dev/privacy_test.cjs                             # 22 private-detail checks with made-up details
 CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 22 "Private details kept out" checks in a made-up care record app
+CHROMIUM_PATH=/path/to/chrome node dev/kit_features_test.cjs      # 18 checks: arrow, own screenshot, expected, severity, hide button, clearing, storage full
+node dev/release_check.cjs                            # run before ANY push to main: the public game must hold no part of the kit
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 150 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 170 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.

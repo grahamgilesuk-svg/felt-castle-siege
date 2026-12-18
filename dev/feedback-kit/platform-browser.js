@@ -10,6 +10,7 @@
   var KEY = 'feedbackkit-notes-' + (S.appId || 'app'), DEL = 'feedbackkit-deleted-' + (S.appId || 'app');
   function markers() { try { return JSON.parse(global.localStorage.getItem(DEL) || '[]'); } catch (e) { return []; } }
   function list() { try { var v = global.localStorage.getItem(KEY); return v ? JSON.parse(v) : []; } catch (e) { return null; } }
+  function full() { var e = new Error('storage full'); e.code = 'quota_exceeded'; return e; }   // SAV-020
   function write(l) { try { global.localStorage.setItem(KEY, JSON.stringify(l)); return true; } catch (e) { return false; } }
   var store = {
     list: function () { var l = list(); return l === null ? Promise.reject(new Error('no device storage')) : Promise.resolve(l); },
@@ -19,7 +20,7 @@
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
       if (markers().some(function (m) { return m.id === note.id; })) { var d = new Error('this note was deleted'); d.code = 'deleted'; return Promise.reject(d); } // SAV-019
       l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);           // SAV-002: same ID, no duplicate
-      return write(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
+      return write(l) ? Promise.resolve(note) : Promise.reject(full());
     },
     change: function (note, fields, check) {                                              // SAV-025
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
@@ -29,7 +30,7 @@
       if ((l[i].revision || 1) !== (note.revision || 1)) { var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; return Promise.reject(e); }
       for (var k in fields) l[i][k] = fields[k];
       l[i].revision = (l[i].revision || 1) + 1;
-      return write(l) ? Promise.resolve(l[i]) : Promise.reject(new Error('storage full'));
+      return write(l) ? Promise.resolve(l[i]) : Promise.reject(full());
     },
     remove: function (note) {                                                     // SAV-013, SAV-014
       var mk = markers(); mk.push({ id: note.id, deleted: new Date().toISOString() });
