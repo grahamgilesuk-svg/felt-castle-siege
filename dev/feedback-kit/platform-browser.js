@@ -17,6 +17,15 @@
       l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);           // SAV-002: same ID, no duplicate
       return write(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
     },
+    change: function (note, fields) {                                              // SAV-025
+      var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
+      var i = l.findIndex(function (n) { return n.id === note.id; });
+      if (i < 0) return Promise.reject(new Error('this note has been deleted'));
+      if ((l[i].revision || 1) !== (note.revision || 1)) { var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; return Promise.reject(e); }
+      for (var k in fields) l[i][k] = fields[k];
+      l[i].revision = (l[i].revision || 1) + 1;
+      return write(l) ? Promise.resolve(l[i]) : Promise.reject(new Error('storage full'));
+    },
     remove: function (note) { var l = list() || []; write(l.filter(function (n) { return n.id !== note.id; })); return Promise.resolve(); },
     pictureUrl: function (note) { return note.picture || ''; },
     usage: function () { var v = null; try { v = global.localStorage.getItem(KEY); } catch (e) {} return Promise.resolve('Using ' + ((v ? v.length * 2 : 0) / 1048576).toFixed(2) + ' MB (storage limit not available)'); }

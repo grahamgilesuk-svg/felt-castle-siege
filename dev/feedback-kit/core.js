@@ -324,15 +324,16 @@
       row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
       if (n.status === 'fixed in development') {                                     // LOOP-004, LOOP-011
         var answer = function (yes) {
-          var c = JSON.parse(JSON.stringify(n)), now = isoLocal(new Date());
-          c.status = yes ? 'done' : 'waiting';
-          c.confirmed = yes ? 'yes, fixed' : 'not fixed';
-          c.revision = (c.revision || 1) + 1;
-          c.history = (n.history || []).concat([                                      // LOOP-007, LOOP-024: add only, never rewrite
-            { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: c.confirmed },
-            { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: c.status }]);
-          platform.store.save(c).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
-            out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
+          var now = isoLocal(new Date()), status = yes ? 'done' : 'waiting', confirmed = yes ? 'yes, fixed' : 'not fixed';
+          var fields = { status: status, confirmed: confirmed,
+            history: (n.history || []).concat([                                         // LOOP-007, LOOP-024: add only, never rewrite
+              { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: confirmed },
+              { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: status }]) };
+          platform.store.change(n, fields).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
+            if (err && err.code === 'changed elsewhere') {                              // SAV-011
+              toast('This note was changed elsewhere, so your answer wasn\'t saved. It has been reloaded; please answer again.');
+              view.remove(); showSaved();
+            } else out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
           });
         };
         row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));

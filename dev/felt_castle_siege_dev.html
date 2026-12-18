@@ -3196,15 +3196,16 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
       if (n.status === 'fixed in development') {                                     // LOOP-004, LOOP-011
         var answer = function (yes) {
-          var c = JSON.parse(JSON.stringify(n)), now = isoLocal(new Date());
-          c.status = yes ? 'done' : 'waiting';
-          c.confirmed = yes ? 'yes, fixed' : 'not fixed';
-          c.revision = (c.revision || 1) + 1;
-          c.history = (n.history || []).concat([                                      // LOOP-007, LOOP-024: add only, never rewrite
-            { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: c.confirmed },
-            { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: c.status }]);
-          platform.store.save(c).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
-            out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
+          var now = isoLocal(new Date()), status = yes ? 'done' : 'waiting', confirmed = yes ? 'yes, fixed' : 'not fixed';
+          var fields = { status: status, confirmed: confirmed,
+            history: (n.history || []).concat([                                         // LOOP-007, LOOP-024: add only, never rewrite
+              { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: confirmed },
+              { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: status }]) };
+          platform.store.change(n, fields).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
+            if (err && err.code === 'changed elsewhere') {                              // SAV-011
+              toast('This note was changed elsewhere, so your answer wasn\'t saved. It has been reloaded; please answer again.');
+              view.remove(); showSaved();
+            } else out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
           });
         };
         row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));
@@ -3351,6 +3352,21 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
           if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
         });
       },
+      // SAV-025: change only the fields that changed, after reading the note again, and refuse
+      // the change if the note has moved on since it was shown (another device or Claude).
+      change: function (note, fields) {
+        var ref = db.doc(COL + '/' + note.id);
+        return ref.get().then(function (snap) {
+          if (!snap.exists) throw new Error('this note has been deleted');
+          var now = snap.data();
+          if ((now.revision || 1) !== (note.revision || 1)) {
+            var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
+          }
+          var upd = {}; for (var k in fields) upd[k] = fields[k];
+          upd.revision = (now.revision || 1) + 1;
+          return (ref.update ? ref.update(upd) : ref.set(Object.assign({}, now, upd))).then(function () { return Object.assign({}, now, upd); });
+        });
+      },
       pictureUrl: function (note) { return note.pictureId ? '/_blob/' + note.pictureId : ''; },
       withPicture: function (n) {                                                   // pictures go into export files (HND-003)
         if (n.picture || !n.pictureId) return Promise.resolve(n);
@@ -3360,8 +3376,12 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       },
       usage: function () {
         if (!assets) return Promise.resolve('Pictures can\'t be stored here.');
-        return assets.list().then(function (r) {
-          var u = r.usage; return 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB';
+        return assets.list().then(function (r) {                                     // SAV-008, SAV-015, SAV-024
+          var u = r.usage;
+          var line = 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB' +
+            (u.maxFiles ? ', ' + u.files + ' of ' + u.maxFiles + ' pictures' : '');
+          var share = Math.max(u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0);
+          return share >= 0.8 ? line + '. Storage is nearly full. Clear old notes to make room.' : line;
         }, function () { return 'Using an unknown amount (storage limit not available)'; });
       }
     };
@@ -3420,6 +3440,15 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
       l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);           // SAV-002: same ID, no duplicate
       return write(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
+    },
+    change: function (note, fields) {                                              // SAV-025
+      var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
+      var i = l.findIndex(function (n) { return n.id === note.id; });
+      if (i < 0) return Promise.reject(new Error('this note has been deleted'));
+      if ((l[i].revision || 1) !== (note.revision || 1)) { var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; return Promise.reject(e); }
+      for (var k in fields) l[i][k] = fields[k];
+      l[i].revision = (l[i].revision || 1) + 1;
+      return write(l) ? Promise.resolve(l[i]) : Promise.reject(new Error('storage full'));
     },
     remove: function (note) { var l = list() || []; write(l.filter(function (n) { return n.id !== note.id; })); return Promise.resolve(); },
     pictureUrl: function (note) { return note.picture || ''; },

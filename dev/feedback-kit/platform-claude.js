@@ -44,6 +44,21 @@
           if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
         });
       },
+      // SAV-025: change only the fields that changed, after reading the note again, and refuse
+      // the change if the note has moved on since it was shown (another device or Claude).
+      change: function (note, fields) {
+        var ref = db.doc(COL + '/' + note.id);
+        return ref.get().then(function (snap) {
+          if (!snap.exists) throw new Error('this note has been deleted');
+          var now = snap.data();
+          if ((now.revision || 1) !== (note.revision || 1)) {
+            var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
+          }
+          var upd = {}; for (var k in fields) upd[k] = fields[k];
+          upd.revision = (now.revision || 1) + 1;
+          return (ref.update ? ref.update(upd) : ref.set(Object.assign({}, now, upd))).then(function () { return Object.assign({}, now, upd); });
+        });
+      },
       pictureUrl: function (note) { return note.pictureId ? '/_blob/' + note.pictureId : ''; },
       withPicture: function (n) {                                                   // pictures go into export files (HND-003)
         if (n.picture || !n.pictureId) return Promise.resolve(n);
@@ -53,8 +68,12 @@
       },
       usage: function () {
         if (!assets) return Promise.resolve('Pictures can\'t be stored here.');
-        return assets.list().then(function (r) {
-          var u = r.usage; return 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB';
+        return assets.list().then(function (r) {                                     // SAV-008, SAV-015, SAV-024
+          var u = r.usage;
+          var line = 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB' +
+            (u.maxFiles ? ', ' + u.files + ' of ' + u.maxFiles + ' pictures' : '');
+          var share = Math.max(u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0);
+          return share >= 0.8 ? line + '. Storage is nearly full. Clear old notes to make room.' : line;
         }, function () { return 'Using an unknown amount (storage limit not available)'; });
       }
     };

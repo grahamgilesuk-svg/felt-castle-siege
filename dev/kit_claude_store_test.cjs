@@ -5,7 +5,7 @@ const mock = (owner) => `
   const docs = new Map(), blobs = new Map(); let n = 0;
   const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
   const db = {
-    doc: (p) => ({ set: async (v) => { JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+    doc: (p) => ({ set: async (v) => { JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
     collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) })
   };
   const assets = { upload: async (b) => { const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id, sizeBytes: b.size, contentType: b.type }; },
@@ -61,10 +61,16 @@ const mock = (owner) => `
   const ex = await p.evaluate(() => __mock.saved.map(s => ({ f: s.filename, notes: JSON.parse(s.data).notes.length })));
   ok('Export goes through the download permission', ex.length === 1 && ex[0].notes === 1, JSON.stringify(ex));
   await p.evaluate(async () => { const k = [...__mock.docs.keys()][0]; const v = __mock.docs.get(k); v.status = 'fixed in development'; v.history.push({ who: 'Claude', field: 'status', action: 'changed' }); });
+  // Two devices: the list is shown, then another device changes the note before the owner answers.
+  await p.click('#fk-saved button:has-text("Back")'); await p.click('text=Saved notes'); await p.waitForSelector('text=Yes, fixed');
+  await p.evaluate(() => { const v = [...__mock.docs.values()][0]; v.revision += 1; v.reply = 'changed on another device'; });
+  await p.click('text=Yes, fixed'); await p.waitForTimeout(400);
+  const clash = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { status: v.status, reply: v.reply, msg: [...document.querySelectorAll('[role=status]')].map(e => e.textContent).join(' ') }; });
+  ok('A clashing answer is refused, keeping the other device\'s change', clash.status === 'fixed in development' && clash.reply === 'changed on another device' && /changed elsewhere/.test(clash.msg), JSON.stringify(clash));
   await p.click('#fk-saved button:has-text("Back")'); await p.click('text=Saved notes'); await p.waitForSelector('text=Yes, fixed');
   await p.click('text=Yes, fixed'); await p.waitForTimeout(400);
-  const conf = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { status: v.status, confirmed: v.confirmed, history: v.history.length, first: v.history[0].action }; });
-  ok('Owner confirms a fix from the app, history added to, not rewritten', conf.status === 'done' && conf.confirmed === 'yes, fixed' && conf.history === 4 && conf.first === 'created', JSON.stringify(conf));
+  const conf = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { status: v.status, confirmed: v.confirmed, history: v.history.length, first: v.history[0].action, reply: v.reply }; });
+  ok('Owner confirms a fix from the app, history added to, not rewritten', conf.status === 'done' && conf.confirmed === 'yes, fixed' && conf.history === 4 && conf.first === 'created' && conf.reply === 'changed on another device', JSON.stringify(conf));
   await p.click('#fk-saved button:has-text("Delete")'); await p.click('button:has-text("Delete") >> nth=-1');
   await p.waitForTimeout(400);
   const del = await p.evaluate(() => ({ n: __mock.docs.size, pics: __mock.blobs.size }));
