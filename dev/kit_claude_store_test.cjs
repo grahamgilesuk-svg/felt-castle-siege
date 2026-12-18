@@ -30,7 +30,7 @@ const mock = (owner) => `
   window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user, sample }[name] || null), 50)) };
 })();`;
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
+  const b = await chromium.launch({ executablePath: (process.env.CHROMIUM_PATH || (require('fs').existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)) });
   let fails = 0; const ok = (n, c, x) => { console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? ' — ' + x : '')); if (!c) fails++; };
   // Not the owner: kit must stay hidden.
   let p = await b.newPage(); await p.addInitScript(mock(false));

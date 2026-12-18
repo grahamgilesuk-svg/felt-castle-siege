@@ -1,7 +1,7 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.0 · matches save point S-28 and kit 0.3 (commit 85732c8)
+**Date:** 18 December 2026 · Handover v1.1 · matches save point S-28 and kit 0.3 (commit 85732c8)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
@@ -27,11 +27,12 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_claude_store_test.cjs   # 26 kit chec
 CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit checks in the ordinary test app
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
+If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
 All 100 checks pass at commit 85732c8. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
-- Never push to `main`: that publishes the live game. Ask the owner first, every time.
+- Never push to `main`: that publishes the live game. Ask the owner first, every time. If you can read the repository but not push to it, tell the owner: giving an AI write access is their decision.
 - Never delete or rewrite the owner's notes. When writing to a note, read it again first, add history entries only after the existing ones, and follow the status table and field rules (LOOP-010, LOOP-021, LOOP-024).
 - Put no personal name or personal details in code, settings or documents; write "the owner" (GEN-021).
 - Use made-up test data.

@@ -15,7 +15,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
     const t = fs.readFileSync(path.join(root, f), 'utf8');
     check(f + ' contains no Feedback Kit', !/FeedbackKit|feedback-kit/.test(t));
   }
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
+  const browser = await chromium.launch({ executablePath: (process.env.CHROMIUM_PATH || (require('fs').existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)) });
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, acceptDownloads: true });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto('file://' + devHtml);

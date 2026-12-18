@@ -16,7 +16,7 @@ const mock = `(() => {
   window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads: null, user: { isOwner: async () => true }, sample }[name] || null), 30)) };
 })();`;
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
+  const b = await chromium.launch({ executablePath: (process.env.CHROMIUM_PATH || (require('fs').existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)) });
   let fails = 0; const ok = (n, c, x) => { console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? ' — ' + x : '')); if (!c) fails++; };
   for (const withClaude of [false, true]) {
     const label = withClaude ? 'Claude page: ' : 'Plain browser: ';

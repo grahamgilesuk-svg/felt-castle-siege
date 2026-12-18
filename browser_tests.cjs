@@ -18,7 +18,7 @@ try {
 const htmlPath = path.join(__dirname, 'felt_castle_siege.html');
 const url = 'file://' + htmlPath;
 
-const executablePath = process.env.CHROMIUM_PATH || '/usr/bin/chromium';
+const executablePath = (process.env.CHROMIUM_PATH || (require('fs').existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined));
 
 async function main() {
   let browser;
