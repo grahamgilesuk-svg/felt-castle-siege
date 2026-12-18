@@ -134,22 +134,24 @@
   })();
   function queueAll() {
     var out = [];
-    try { for (var i = 0; i < global.localStorage.length; i++) { var k = global.localStorage.key(i); if (k && k.indexOf(QPRE) === 0) { var e = JSON.parse(global.localStorage.getItem(k)); if (e && e.appId === (S.appId || 'app') && e.note) out.push(e); } } } catch (e) {}
+    try { for (var i = 0; i < global.localStorage.length; i++) { var k = global.localStorage.key(i); if (k && k.indexOf(QPRE) === 0) { var e = JSON.parse(global.localStorage.getItem(k)); if (e && e.appId === (S.appId || 'app') && e.note) { Object.defineProperty(e, '__key', { value: k }); out.push(e); } } } } catch (e) {}
     return out;
   }
-  function queuePut(note) {
-    var have = queueAll(), already = have.some(function (e) { return e.note.id === note.id; });
-    if (!already && have.length >= QMAX) return false;                               // refuse rather than discard (GEN-015)
-    try { global.localStorage.setItem(QPRE + note.id, JSON.stringify({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note })); return true; } catch (e) { return false; }
+  function queuePut(note) {                                                       // one slot per distinct version: a different version never replaces another (0.5.4 late save)
+    var have = queueAll(), same = have.filter(function (e) { return e.note.id === note.id && plain(e.note) === plain(note); })[0];
+    if (same) return true;                                                          // this exact version is already kept
+    if (have.length >= QMAX) return false;                                          // refuse rather than discard (GEN-015)
+    var key = have.some(function (e) { return e.__key === QPRE + note.id; }) ? QPRE + note.id + '~' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : QPRE + note.id;
+    try { global.localStorage.setItem(key, JSON.stringify({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note })); return true; } catch (e) { return false; }
   }
   var failedHere = {};                                                            // refusals remembered even when the device can't record them (25b)
-  function queueMark(id, failed) { failedHere[id] = failed; try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
+  function queueMark(entry, failed) { failedHere[entry.__key] = failed; try { var e = JSON.parse(global.localStorage.getItem(entry.__key)); if (e) { e.failed = failed; global.localStorage.setItem(entry.__key, JSON.stringify(e)); } } catch (e) {} }
   function plain(note) { var o = {}; Object.keys(note || {}).forEach(function (k) { if (k.indexOf('__') !== 0) o[k] = note[k]; }); return JSON.stringify(o); }
   function queueDropSame(note) {                                                  // drop only the exact waiting copy that was confirmed, never newer words
-    try { var e = JSON.parse(global.localStorage.getItem(QPRE + note.id)); if (e && plain(e.note) === plain(note)) queueDrop(note.id); } catch (x) {}
+    queueAll().forEach(function (e) { if (e.note.id === note.id && plain(e.note) === plain(note)) { try { global.localStorage.removeItem(e.__key); } catch (x) {} } });
   }
   function dropIfKept(n, res) { if (n && n.__queued && res && res.kept === true) queueDropSame(n); }   // never discard a waiting note without another lasting copy of it (K04a)
-  function queueDrop(id) { try { global.localStorage.removeItem(QPRE + id); } catch (e) {} }
+  function queueDrop(id) { queueAll().forEach(function (e) { if (e.note.id === id) { try { global.localStorage.removeItem(e.__key); } catch (x) {} } }); }   // kept for test tools only; the kit itself uses queueDropSame
   function withTimeout(pr, ms) {
     var timer;
     return Promise.race([pr, new Promise(function (res, rej) { timer = setTimeout(function () { var e = new Error('no answer within ' + (ms / 1000) + ' seconds'); e.code = 'timeout'; rej(e); }, ms); })])
@@ -161,13 +163,13 @@
     if (!platform || retrying) return Promise.resolve();
     retrying = true;
     var work = function () {
-      return queueAll().filter(function (e) { return !e.failed && !failedHere[e.note.id]; }).reduce(function (c, e) {
+      return queueAll().filter(function (e) { return !e.failed && !failedHere[e.__key]; }).reduce(function (c, e) {
         return c.then(function () {
           // A retry goes through the store's guarded save, which never replaces a copy already
           // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
           return withTimeout(platform.store.save(e.note), SAVE_MS).then(function () { queueDropSame(e.note); }, function (err) {
             if (err && err.code === 'deleted' && err.kept === true) queueDropSame(e.note);   // SAV-019; only once the kit holds a lasting copy
-            else if (!isTemporary(err)) queueMark(e.note.id, (err && (err.code || err.message)) || 'refused');   // stop retrying a permanent refusal
+            else if (!isTemporary(err)) queueMark(e, (err && (err.code || err.message)) || 'refused');   // stop retrying a permanent refusal
           });
         });
       }, Promise.resolve()).then(function () { return platform.store.retryPictures ? platform.store.retryPictures().catch(function () {}) : null; });
@@ -243,7 +245,7 @@
     if (!platform) return;
     platform.store.list().then(function (list) {
       var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
-      var n = list.filter(function (x) { return x.status === 'waiting'; }).length + queueAll().filter(function (e) { return !ids[e.note.id]; }).length;
+      var n = list.filter(function (x) { return x.status === 'waiting'; }).length + queueAll().length;
       badge.textContent = n > 99 ? '99+' : String(n);
       badge.style.display = n ? 'block' : 'none';
     }, function () {});
@@ -375,12 +377,14 @@
     box.appendChild(el('button', { onclick: showSaved }, 'Saved notes'));
     box.appendChild(el('button', { onclick: function () {
       var dirty = noteBox.value.trim() || (expBox && expBox.value.trim()) || strokes.length || session.chat.length;
+      if (saving && saveBtn.textContent === 'Saving…') { ask(box, 'This note is still saving. Your words stay in this panel\'s draft until the save is confirmed.', 'Close', 'Keep open').then(function (y) { if (y) closeKit(); }); return; }
       if (!dirty) { closeKit(); return; }
       ask(box, 'Discard this note?', 'Discard', 'Keep editing').then(function (y) { if (y) { clearDraft(); closeKit(); } });   // EXP-008
     } }, 'Close'));
     box.appendChild(el('button', { onclick: function () {
       var dirty = noteBox.value.trim() || (expBox && expBox.value.trim()) || strokes.length || session.chat.length;
       var go = function () { setHidden(true); closeKit(); };
+      if (saving && saveBtn.textContent === 'Saving…') { ask(box, 'This note is still saving. Your words stay in this panel\'s draft until the save is confirmed.', 'Hide', 'Keep open').then(function (y) { if (y) go(); }); return; }
       if (!dirty) { go(); return; }
       ask(box, 'Discard this note?', 'Discard', 'Keep editing').then(function (y) { if (y) { clearDraft(); go(); } });
     } }, 'Hide button'));                                                              // OPN-005
@@ -483,6 +487,9 @@
     });
   }
   function currentPicture() { return session.picture ? (strokes.length && drawCanvas && drawCanvas.width ? drawCanvas.toDataURL('image/jpeg', 0.85) : session.picture) : ''; }
+  function clearDraftIf(note) {                                                    // the draft goes only when it holds exactly the words just confirmed
+    try { if ((global.localStorage.getItem(DRAFT_KEY) || '') === (note.note || '') && (global.localStorage.getItem(DRAFT_KEY + '-expected') || '') === (note.expected || '')) clearDraft(); } catch (e) {}
+  }
   function clearDraft() { try { global.localStorage.removeItem(DRAFT_KEY); global.localStorage.removeItem(DRAFT_KEY + '-expected'); } catch (e) {} }   // EXP-015
 
   // ---------- Talk to an AI about the frozen moment ----------
@@ -580,6 +587,9 @@
     if (!words.trim() && !(expBox && expBox.value.trim()) && !strokes.length && !session.chat.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
     if (saving) return;                                                             // SAV-002
     saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
+    // A save belongs to the panel it started in: a late answer never changes another panel (0.5.4 late save)
+    var myPanel = panel, myBtn = saveBtnRef, myMsg = msg, myBox = noteBox, myExp = expBox, mySession = session;
+    function here() { return panel === myPanel && session === mySession; }
     var c = session.capture;
     var note = {
       format: '1', id: session.id, revision: 1, app: S.appName, appVersion: S.appVersion, kitVersion: KIT_VERSION,
@@ -599,32 +609,35 @@
     }
     note[host.evidenceField || 'state'] = session.evidence;
     fitPicture(note.picture).then(function (pic) { note.picture = pic; return withTimeout(platform.store.save(note), SAVE_MS); }).then(function (res) {
-      clearDraft();
+      clearDraftIf(note);                                                             // saved: its draft copy is no longer needed
+      if (!here()) { updateBadge(); return; }                                         // that panel has gone; its note is saved
       if (res && res.pictureLost) {                                                   // A3: told before the panel closes
-        saveBtnRef.textContent = 'Saved';
-        msg.textContent = 'Note saved, but the picture couldn\'t be uploaded or kept on this device, so the picture was lost.';
-        setTimeout(function () { closeKit(); }, 8000);                                // long enough to read before it closes
+        myBtn.textContent = 'Saved';
+        myMsg.textContent = 'Note saved, but the picture couldn\'t be uploaded or kept on this device, so the picture was lost.';
+        setTimeout(function () { if (here()) closeKit(); }, 8000);                    // long enough to read before it closes
         return;
       }
-      msg.textContent = res && res.picture === 'waiting' ? 'Saved. The picture is still uploading and will be added by itself.'
+      myMsg.textContent = res && res.picture === 'waiting' ? 'Saved. The picture is still uploading and will be added by itself.'
         : res && res.picture === 'refused, kept' ? 'Saved. The picture couldn\'t be uploaded yet; it is kept on this device and will be tried again.' : 'Saved';   // SAV-005
-      setTimeout(function () { closeKit(); }, 1000);
+      setTimeout(function () { if (here()) closeKit(); }, 1000);
     }, function (err) {
+      var kept = isTemporary(err) && queuePut(note);                                  // SAV-004: kept on the device, beside any other waiting version
+      if (kept) { updateBadge(); clearDraftIf(note); }                                 // a lasting waiting copy exists, so the draft may go
+      if (!here()) return;                                                            // never re-enable or clear another panel
       if (isTemporary(err)) {
-        if (queuePut(note)) {                                                         // SAV-004: kept on the device
-          clearDraft(); session.chat = []; strokes = []; noteBox.value = ''; if (expBox) expBox.value = '';
-          saveBtnRef.textContent = 'Waiting to save';
-          msg.textContent = 'Waiting to save. The note is kept on this device and will save by itself when the connection is back. You can close the panel.';
-          updateBadge();
+        if (kept) {
+          session.chat = []; strokes = []; myBox.value = ''; if (myExp) myExp.value = '';
+          myBtn.textContent = 'Waiting to save';
+          myMsg.textContent = 'Waiting to save. The note is kept on this device and will save by itself when the connection is back. You can close the panel.';
           return;
         }
-        saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
-        msg.textContent = 'This note can\'t be kept on this device yet. Keep this panel open until it saves.';   // SAV-018
+        saving = false; myBtn.disabled = false; myBtn.textContent = 'Save note';
+        myMsg.textContent = 'This note can\'t be kept on this device yet. Keep this panel open until it saves.';   // SAV-018
         return;
       }
-      saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
-      if (err && err.code === 'quota_exceeded') { msg.textContent = 'Storage is full. To make room, delete old notes. You can export them first to keep a copy.'; return; } // SAV-020
-      msg.textContent = (err && err.code === 'unguarded')
+      saving = false; myBtn.disabled = false; myBtn.textContent = 'Save note';
+      if (err && err.code === 'quota_exceeded') { myMsg.textContent = 'Storage is full. To make room, delete old notes. You can export them first to keep a copy.'; return; } // SAV-020
+      myMsg.textContent = (err && err.code === 'unguarded')
         ? 'Notes can\'t be saved safely in this copy: its storage can\'t stop one save overwriting another, so nothing was saved. Your words are kept here; copy them somewhere else before closing.'
         : 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
     });
@@ -657,7 +670,7 @@
   function withQueued(list) {                                                     // notes still waiting to save show too
     var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
     var h = platform.store.health ? platform.store.health() : {}, gone = {}; (h.deleted || []).forEach(function (id) { gone[id] = true; });
-    var q = queueAll().filter(function (e) { return !ids[e.note.id] && !gone[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed || failedHere[e.note.id]) c.__failed = e.failed || failedHere[e.note.id]; return c; });
+    var q = queueAll().filter(function (e) { return !gone[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed || failedHere[e.__key]) c.__failed = e.failed || failedHere[e.__key]; return c; });
     return q.concat(list).sort(function (x, y) { return x.created < y.created ? 1 : -1; });            // LOOP-001: one list, newest first
   }
   function showSaved(message) {
