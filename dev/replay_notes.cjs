@@ -21,8 +21,14 @@ function replay(game) {
   }
   return { snap: w.snapshot(), events };
 }
+// Field order is ignored: the Claude page store returns fields in alphabetical order.
+function canon(v) {
+  return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
+}
 function level(a, b) {
-  if (JSON.stringify(a) === JSON.stringify(b)) return 'Exact';
+  a = JSON.parse(JSON.stringify(a));
+  if (canon(a) === canon(b)) return 'Exact';
   if (a.state !== b.state || a.bodies.length !== b.bodies.length) return 'Diagnostic only';
   for (let i = 0; i < a.bodies.length; i++) {
     const x = a.bodies[i], y = b.bodies[i];
