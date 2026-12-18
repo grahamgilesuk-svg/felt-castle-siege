@@ -1,4 +1,4 @@
-/* Feedback Kit platform connector: any browser (0.4).
+/* Feedback Kit platform connector: any browser (0.5).
    Works anywhere, including outside Claude: notes are kept in this browser on this device as
    never-changed revision records (store-revlog.js), pictures as separate stored items, and exports
    are ordinary files that any AI can be given.
@@ -54,7 +54,7 @@
     make: function () {
       return {
         name: 'this browser only',
-        store: global.FeedbackKitRevStore.make({ settings: S, records: records, pictures: pictures, legacy: legacy }),
+        store: global.FeedbackKitRevStore.make({ settings: S, records: records }),   // pictures live inside each version's record (S-38)
         isOwner: function () { return Promise.resolve(S.allowWithoutIdentityCheck === true); },
         saveFile: function (name, data) {
           var a = document.createElement('a');

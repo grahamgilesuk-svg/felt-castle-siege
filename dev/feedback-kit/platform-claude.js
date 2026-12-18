@@ -1,4 +1,4 @@
-/* Feedback Kit platform connector: Claude pages (0.4).
+/* Feedback Kit platform connector: Claude pages (0.5).
    Used when the app runs as a Claude page (ARC-008 to ARC-011, FIT-024). Notes are kept as
    never-changed revision records (store-revlog.js) under the page's owner-only rule, pictures are
    stored separately, the owner is confirmed by Claude, exports use Claude's download permission,
@@ -76,7 +76,7 @@
         if (!db) return null;                                                       // fall back to the next platform
         return {
           name: 'Claude page store',
-          store: global.FeedbackKitRevStore.make({ settings: S, records: records(db), pictures: pictures(r[2]), legacy: legacy(db) }),
+          store: global.FeedbackKitRevStore.make({ settings: S, records: records(db) }),   // pictures live inside each version's record (S-38)
           isOwner: function () { return user ? user.isOwner().then(function (v) { return v === true; }, function () { return false; }) : Promise.resolve(false); }, // ARC-010
           saveFile: function (name, data) {                                         // ARC-011: a Blob or text
             if (!downloads) return Promise.reject(new Error('downloads unavailable'));

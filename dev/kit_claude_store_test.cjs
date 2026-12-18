@@ -64,8 +64,8 @@ const mock = (owner) => `
   ok('Follow-up question carries the earlier conversation', (await p.evaluate(() => __calls[1].n)) === 5);
   await p.click('text=Save note');
   await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });
-  const st = await p.evaluate(async () => { const l = await __rec.notes(), v = l[0]; return { n: l.length, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, hasPic: v && 'picture' in v, launches: v && v.game.launches.length, chat: v && v.chat.length, claims: __rec.count('pic-') }; });
-  ok('Note saved in the page store, picture stored separately and claimed', st.n === 1 && st.pics === 1 && !!st.pictureId && !st.hasPic && st.claims === 1, JSON.stringify(st));
+  const st = await p.evaluate(async () => { const l = await __rec.notes(), v = l[0]; return { n: l.length, files: __mock.blobs.size, status: v && v.pictureStatus, picture: v && typeof v.picture === 'string' ? v.picture.length : 0, launches: v && v.game.launches.length, chat: v && v.chat.length }; });
+  ok('Note saved in the page store with its picture inside the same record (kit 0.5), no separate file', st.n === 1 && st.files === 0 && st.picture > 1000 && st.picture <= 180000, JSON.stringify(st));
   ok('Conversation saved with the note', st.chat === 4);
   await p.waitForTimeout(200);
   ok('Waiting count shows 1', (await p.textContent('#fk-badge')) === '1');
@@ -86,12 +86,12 @@ const mock = (owner) => `
   ok('Owner confirms a fix from the app, history added to, not rewritten', conf.status === 'done' && conf.confirmed === 'yes, fixed' && conf.history === 4 && conf.first === 'created' && conf.reply === 'changed on another device', JSON.stringify(conf));
   await p.click('#fk-saved .fk-open >> nth=0'); await p.click('#fk-note-view button:text-is("Delete")'); await p.click('button:text-is("Delete") >> nth=-1');
   await p.waitForTimeout(400);
-  const del = await p.evaluate(async () => ({ n: (await __rec.notes()).length, changes: __rec.count('chg-'), markers: __rec.count('del-'), pics: __mock.blobs.size, claims: __rec.count('pic-') }));
-  ok('Delete asks in the panel, then removes the note, its records and its picture, keeping one deletion record', del.n === 0 && del.changes === 0 && del.markers === 1 && del.pics === 0 && del.claims === 0, JSON.stringify(del));
+  const del = await p.evaluate(async () => ({ n: (await __rec.notes()).length, changes: __rec.count('chg-'), markers: __rec.count('del-') }));
+  ok('Delete asks in the panel, then hides the note with one deletion record and destroys nothing (kit 0.5)', del.n === 0 && del.changes >= 1 && del.markers === 1, JSON.stringify(del));
   const rd = await p.evaluate(async () => { const m = await FeedbackKit.restoreZip(window.__zip); return { m, n: (await __rec.notes()).length }; });
   ok('Restore never brings back a deleted note, and says so', rd.n === 0 && /1 had been deleted, so weren't brought back\.$/.test(rd.m), rd.m);
-  const rs = await p.evaluate(async () => { __mock.docs.clear(); __mock.blobs.clear(); const m = await FeedbackKit.restoreZip(window.__zip); const l = await __rec.notes(), v = l[0]; return { m, n: l.length, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, chat: v && v.chat.length }; });
-  ok('Restore into a fresh copy puts the note back in the page store and its picture in the picture store', rs.n === 1 && rs.pics === 1 && !!rs.pictureId && rs.chat === 4 && /^Restored 1 notes/.test(rs.m), JSON.stringify(rs));
+  const rs = await p.evaluate(async () => { __mock.docs.clear(); __mock.blobs.clear(); const m = await FeedbackKit.restoreZip(window.__zip); const l = await __rec.notes(), v = l[0]; return { m, n: l.length, picture: v && v.picture ? v.picture.length : 0, status: v && v.pictureStatus, chat: v && v.chat.length }; });
+  ok('Restore into a fresh copy puts the note back, picture and conversation included', rs.n === 1 && rs.picture > 1000 && rs.chat === 4 && /^Restored 1 notes/.test(rs.m), JSON.stringify(rs));
   // Saving when things go wrong (SAV-004, SAV-012, SAV-014, SAV-017, SAV-019, SAV-023, SAV-025).
   await p.evaluate(() => { __mock.flags.failSet = true; });
   await p.click('#fk-saved button:text-is("Back")');
@@ -110,11 +110,9 @@ const mock = (owner) => `
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
   await p.fill('#fk-note', 'Picture upload interrupted.');
   await p.click('#fk-box > button:has-text("Save note")'); await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });
-  const pp = await p.evaluate(async () => { const v = (await __rec.notes()).find(x => x.note === 'Picture upload interrupted.'); return { id: v.id, status: v.pictureStatus, pid: v.pictureId, copy: !!localStorage.getItem('feedbackkit-pics-felt-castle-siege-' + v.id) }; });
-  ok('Picture upload interrupted: note saved first, picture waiting, copy kept on the device', pp.status === 'waiting to upload' && !pp.pid && pp.copy, JSON.stringify(pp));
-  await p.evaluate(async () => { __mock.flags.failUpload = false; await FeedbackKit.retryNow(); });
-  const pp2 = await p.evaluate(async (id) => { const v = (await __rec.notes()).find(x => x.id === id); return { status: v.pictureStatus, pid: v.pictureId, copy: !!localStorage.getItem('feedbackkit-pics-felt-castle-siege-' + id) }; }, pp.id);
-  ok('Next try uploads it, restores its true status and removes the device copy', !!pp2.pid && /known incomplete/.test(pp2.status) && !pp2.copy, JSON.stringify(pp2));
+  const pp = await p.evaluate(async () => { const v = (await __rec.notes()).find(x => x.note === 'Picture upload interrupted.'); return { id: v.id, status: v.pictureStatus, picture: v.picture ? v.picture.length : 0, files: __mock.blobs.size }; });
+  ok('With the picture store refusing uploads, the picture is still saved inside the note (it no longer depends on that store)', pp.picture > 1000 && pp.files === 0 && /known incomplete/.test(pp.status), JSON.stringify(pp));
+  await p.evaluate(async () => { __mock.flags.failUpload = false; });
   // A deleted note can't come back from an old queued copy.
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
   await p.locator('#fk-saved .fk-open', { hasText: 'Picture upload interrupted.' }).click();
@@ -125,7 +123,7 @@ const mock = (owner) => `
     await FeedbackKit.retryNow();
     return { marker: __rec.count('del-' + id) === 1, back: __rec.count('chg-' + id) > 0, queued: FeedbackKit.queued().length, listed: (await FeedbackKit.notes()).some(n => n.id === id) };
   }, pp.id);
-  ok('Deleting leaves a marker, and an old queued copy can\'t bring the note back', res.marker && !res.back && res.queued === 0 && !res.listed, JSON.stringify(res));
+  ok('Deleting leaves a marker, and an old queued copy can\'t bring the note back (its records are kept, hidden)', res.marker && res.queued === 0 && !res.listed, JSON.stringify(res));
   // Full view and allowed changes (LOOP-005, LOOP-006, LOOP-010, LOOP-012, LOOP-014, LOOP-021, LOOP-023).
   const fv = await p.evaluate(async () => {
     const v = (await __rec.notes())[0];

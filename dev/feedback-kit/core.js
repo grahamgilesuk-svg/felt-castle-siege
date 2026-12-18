@@ -11,7 +11,7 @@
   'use strict';
   var S = global.FeedbackKitSettings || {};
   if (S.developmentFlag !== true) return;                                         // GEN-001
-  var KIT_VERSION = '0.4';
+  var KIT_VERSION = '0.5';
   var OWNER = 'Owner';                                                            // no personal name anywhere in the kit
   var DEV_AI = S.developerAIName || 'The developer AI';                            // CON-015, CON-014
   // The output contract's status table (LOOP-006) and who may write which field (LOOP-010).
@@ -593,7 +593,7 @@
       note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
     }
     note[host.evidenceField || 'state'] = session.evidence;
-    withTimeout(platform.store.save(note), SAVE_MS).then(function (res) {
+    fitPicture(note.picture).then(function (pic) { note.picture = pic; return withTimeout(platform.store.save(note), SAVE_MS); }).then(function (res) {
       clearDraft();
       if (res && res.pictureLost) {                                                   // A3: told before the panel closes
         saveBtnRef.textContent = 'Saved';
@@ -622,6 +622,29 @@
       msg.textContent = (err && err.code === 'unguarded')
         ? 'Notes can\'t be saved safely in this copy: its storage can\'t stop one save overwriting another, so nothing was saved. Your words are kept here; copy them somewhere else before closing.'
         : 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
+    });
+  }
+
+  // A picture is kept inside its note's record, so it is made small enough to fit (S-38): smaller and
+  // a little softer until it is no more than about 180 KB. The note is never refused because of its size.
+  function fitPicture(url) {
+    var MAX = 180000;
+    if (!url || url.length <= MAX || typeof Image === 'undefined') return Promise.resolve(url);
+    return new Promise(function (res) {
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, 1600 / Math.max(img.width, img.height)), q = 0.8, out = url;
+        for (var i = 0; i < 12; i++) {
+          var c = doc.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          out = c.toDataURL('image/jpeg', q);
+          if (out.length <= MAX) break;
+          if (q > 0.55) q -= 0.1; else scale *= 0.8;
+        }
+        res(out);
+      };
+      img.onerror = function () { res(url); };
+      img.src = url;
     });
   }
 

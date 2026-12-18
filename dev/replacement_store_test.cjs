@@ -102,49 +102,37 @@ const holdFirstNoteWrite = (w, text) => { let resume; w.before = (k, op, v) => {
     const l = await a.list(), shown = l.map(x => x.note + '|' + x.reply);
     check('R-S6 a record changed directly by another writer is detected: the altered note is not shown as normal, and nothing is removed',
       !shown.some(s => /rewritten by another writer/.test(s)) && w.docs.has(target), { shown, unchangedElsewhere: orig.length > 0 }); }
-  // R-S7: no picture service: never a false "pending"
-  { const w = world(), a = await w.device({ noAssets: true });
-    let res = null; const out = await result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' }).then(r => { res = r; }));
-    const v = (await a.list())[0] || {};
-    check('R-S7 no picture service: the owner is told and the note never says pending', out === 'ok' && !/pending|waiting/.test(v.pictureStatus || '') && ((res && res.pictureLost) || /lost|not saved|failed/.test(v.pictureStatus || '')), { res, status: v.pictureStatus }); }
-  // R-S8: a late refused upload can't mark a good picture as failed
-  { const w = world(), a = await w.device(); let release;
-    w.upload = id => id === 'file1' ? new Promise((_, rej) => { release = () => rej({ code: 'not_granted' }); }) : undefined;
-    const late = result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' })); await wait(20);
-    await result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' })); release(); await late; await wait(20); await a.retryPictures?.();
-    const v = (await a.list())[0] || {};
-    check('R-S8 a late failed upload leaves the linked picture marked good', !!v.pictureId && !/failed/.test(v.pictureStatus || ''), { id: v.pictureId, status: v.pictureStatus }); }
-  // R-S9: the link fails after a successful upload; recovery leaves one file
-  { const w = world(), a = await w.device(); let n = 0;
-    w.failPut = (k, op, v) => NEW ? (op === 'set' && /pictureId/.test(JSON.stringify(v || {})) && n++ === 0) : (op === 'update' && /pictureId/.test(JSON.stringify(v || {})) && n++ === 0);
-    await result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' })); w.failPut = null;
-    await a.retryPictures(); await a.retryPictures(); const v = (await a.list())[0] || {};
-    check('R-S9 the link failed after upload; after recovery there is one file and it is the one in use', w.files.size === 1 && w.files.has(v.pictureId), { files: [...w.files], inUse: v.pictureId }); }
-  // R-S10 / R-S11: duplicate upload cleaned up, including when the first removal fails
-  for (const fail of [false, true]) {
-    const w = world(), a = await w.device(); let release;
-    w.upload = id => id === 'file1' ? new Promise(r => { release = r; }) : undefined;
-    const late = result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' })); await wait(20);
-    await result(a.save({ ...n0, picture: pic, pictureStatus: 'captured' }));
-    w.fileFail = fail; release(); await late; await a.retryPictures(); w.fileFail = false; await a.retryPictures(); await a.retryPictures();
-    const v = (await a.list())[0] || {};
-    check('R-S' + (fail ? 11 : 10) + ' duplicate upload cleaned up' + (fail ? ' after a failed first removal' : '') + ': one file, the one in use', w.files.size === 1 && w.files.has(v.pictureId), { files: [...w.files], inUse: v.pictureId });
+  // Kit 0.5 keeps each picture inside its own version's record and never destroys anything when deleting (S-38).
+  // R-S7 to R-S12 and R-S14 tested separate picture files, uploads and their removal, which no longer exist.
+  if (NEW) {
+    console.log('N/A  R-S7 to R-S12, R-S14 — separate picture files no longer exist (owner decision, S-38); replaced by R-P1 to R-P3');
+    // R-P1: the picture is stored exactly, inside the note, and comes back unchanged
+    { const w = world(), a = await w.device(); const picture = 'data:image/jpeg;base64,' + Buffer.from('made-up picture bytes').toString('base64');
+      await a.save({ ...n0, picture, pictureStatus: 'captured' }); const v = (await (await w.device()).list())[0] || {};
+      check('R-P1 the picture is kept exactly, inside its note, and read back unchanged on another device', v.picture === picture, { same: v.picture === picture }); }
+    // R-P2: two devices save the same words with different pictures: both versions, each with its own picture
+    { const w = world(), a = await w.device(), b = await w.device();
+      await a.save({ ...n0, picture: 'data:image/jpeg;base64,AA==' }); const out = await result(b.save({ ...n0, picture: 'data:image/jpeg;base64,AQ==' }));
+      const l = await a.list(), pics = l.flatMap(n => [n.picture].concat((n.__conflict || []).map(c => c.state.picture)));
+      check('R-P2 same words, different pictures: kept as two versions, each with its own picture', out === 'ok' && pics.includes('data:image/jpeg;base64,AA==') && pics.includes('data:image/jpeg;base64,AQ=='), { out, pics: [...new Set(pics)] }); }
+    // R-P3: deleting hides the note and destroys nothing, its picture included
+    { const w = world(), a = await w.device(); await a.save({ ...n0, picture: 'data:image/jpeg;base64,AA==' });
+      const before = w.docs.size, v = (await a.list())[0]; const out = await result(a.remove(v));
+      const stillStored = [...w.docs.values()].some(d => d.t && d.t.includes('AA=='));
+      check('R-P3 deleting hides the note but destroys nothing, its picture included', out === 'ok' && !(await a.list()).length && stillStored && w.docs.size === before + 1, { out, stillStored, records: [before, w.docs.size] }); }
   }
-  // R-S12: picture removal fails during delete: reported as partly done, finished later
-  { const w = world(), a = await w.device(); await a.save({ ...n0, picture: pic, pictureStatus: 'captured' }); await a.retryPictures?.();
-    const v = (await a.list())[0]; w.fileFail = true; const out = await result(a.remove(v)); w.fileFail = false; w.time = 16000; w.deny = true;
-    await a.retryPictures(); await a.retryPictures();
-    check('R-S12 picture removal fails during delete: reported partly done, then removed and confirmed', out === 'partial' && w.files.size === 0 && !(await a.list()).length, { out, files: w.files.size }); }
   // R-S13: no write by the kit replaces an existing record with different contents
   { const w = world(), a = await w.device(), b = await w.device();
     await a.save({ ...n0, picture: pic, pictureStatus: 'captured' }); await a.retryPictures?.();
     let v = (await a.list())[0]; await result(a.change(v, { reply: 'one' }));
     v = (await b.list())[0]; await result(b.change(v, { reply: 'two' })); v = (await a.list())[0]; await result(a.remove(v)); await a.retryPictures?.();
     check('R-S13 across save, picture, two changes and delete, no record was replaced with different contents', w.replaced === 0, { replaced: w.replaced }); }
+  if (!NEW) {
   // R-S14: deleting on a device without picture access is reported as partly done
   { const w = world(), a = await w.device(); await a.save({ ...n0, picture: pic, pictureStatus: 'captured' }); await a.retryPictures?.();
     const b = await w.device({ noAssets: true }); const v = (await b.list())[0]; const out = v ? await result(b.remove(v)) : 'note not listed';
     check('R-S14 delete without picture access: reported as partly done, picture kept until its removal is confirmed', !!v && out === 'partial' && w.files.size === 1, { listed: !!v, out, files: w.files.size }); }
+  }
   // R-S15: the storage warning counts every kind of record
   { const w = world(), a = await w.device(); await a.save(n0);
     for (let i = 0; i < 24990; i++) w.docs.set(NEW ? 'devnotes/rec/r/del-x' + i + '-y' : 'devnotes/del-' + i, NEW ? { n: 'del-x' + i + '-y', t: '{}' } : { deletedMarker: true, id: String(i) });
@@ -173,6 +161,8 @@ const holdFirstNoteWrite = (w, text) => { let resume; w.before = (k, op, v) => {
     m.setItem = (k, v) => { if (/^feedbackkit-(rec-test-del-|del)/.test(k)) throw new Error('full'); set(k, v); };
     const v = (await a.list()).find(n => n.id === 'two'); const out = await result(a.remove(v)); m.setItem = set;
     check('R-S18 if the deletion record can\'t be written, deletion is refused and the note intact', out !== 'ok' && (await a.list()).some(n => n.id === 'two'), out); }
+  if (NEW) console.log('N/A  R-S19, R-S20 — notes in older formats are not moved across; the test copies start fresh (owner decision, S-38)');
+  else {
   for (const blocked of [false, true]) {
     const m = memory(); m.setItem('feedbackkit-notes-test', JSON.stringify([n0, { ...n0, id: 'two', note: 'second' }])); m.setItem('feedbackkit-deleted-test', JSON.stringify([{ id: 'three' }]));
     const set = m.setItem; if (blocked) m.setItem = (k, v) => { if (/second/.test(v) && !/^feedbackkit-notes-test$/.test(k)) throw new Error('full'); set(k, v); };
@@ -183,6 +173,7 @@ const holdFirstNoteWrite = (w, text) => { let resume; w.before = (k, op, v) => {
     const revived = await result(st.save({ ...n0, id: 'three', note: 'an old deleted note' })); const stillGone = !(await st.list()).some(n => n.id === 'three');
     check('R-S' + (blocked ? 20 : 19) + ' moving old notes' + (blocked ? ' with one write blocked part-way' : '') + ': every note still shown, nothing hidden, old data kept, and the old deletion still counts (a late save can\'t bring it back)',
       ids.join() === 'one,two' && oldKept && del === true && stillGone, { ids, oldKept, deletedThree: del, revived, stillGone });
+  }
   }
   console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

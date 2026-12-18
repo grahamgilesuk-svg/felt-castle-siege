@@ -91,7 +91,8 @@
           return;
         }
         var b = r.body;
-        if (nameFor(b, r.fp) !== r.name) { out.faults.push({ name: r.name, why: 'name does not match contents', note: b.note || null }); if (b.note) slot(b.note).bad.push(r.name); return; }
+        var older = (b.kind === 'chg' || b.kind === 'del' || b.kind === 'rem') && r.name === PREFIX[b.kind] + b.note + '-' + b.id;   // kit 0.4 names
+        if (nameFor(b, r.fp) !== r.name && !older) { out.faults.push({ name: r.name, why: 'name does not match contents', note: b.note || null }); if (b.note) slot(b.note).bad.push(r.name); return; }
         if (b.kind === 'chg') {
           var sl = slot(b.note);
           if (sl.chg[b.id] && sl.chg[b.id].name !== r.name) { sl.dup.push(b.id); out.faults.push({ name: r.name, why: 'two different versions under one change ID', note: b.note }); }
@@ -295,7 +296,7 @@
         var nv = st.notes[noteId];
         if (!st.complete) return { done: 0, left: 0, refused: 'storage can\'t be read completely' };
         if (!nv || !nv.deleted) return { done: 0, left: 0 };
-        if (nv.faulty) return { done: 0, left: 0, refused: 'a stored record of this note doesn\'t check out, so nothing was removed' };
+        if (nv.faulty || nv.status === 'withheld' || (nv.reasons || []).length) return { done: 0, left: 0, refused: 'this note\'s stored history doesn\'t check out, so nothing was removed' };
         var names = nv.approvedForCleanup.slice();
         if (nv.placeholder) names.push('ph-' + noteId);
         var done = 0, failed = [];
@@ -313,6 +314,14 @@
 
     // Private-detail removal in stages (A6): block, clean copy, prove, publish, remove originals.
     function removeDetail(view, cleanState, coversIds) {
+      return read().then(function (st) {
+        var nv = st.notes[view.id];
+        if (!st.complete) throw err('incomplete', 'storage can\'t be read completely, so nothing was removed');
+        if (!nv || nv.deleted || nv.faulty || nv.status === 'withheld') throw err('withheld', 'this note\'s stored history doesn\'t check out, so nothing was removed');
+        return removeDetailChecked(nv, cleanState, coversIds);
+      });
+    }
+    function removeDetailChecked(view, cleanState, coversIds) {
       var remBody = { kind: 'rem', v: 1, note: view.id, id: randomId(), covers: coversIds.slice().sort(), at: now(), by: who };
       var stage = 'block';
       return seal(remBody).then(function (rs) {

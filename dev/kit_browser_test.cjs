@@ -75,7 +75,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const zipB64 = fs.readFileSync(out).toString('base64');
   const rt = await page.evaluate(async (b64) => {
     const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-    const pic = (n) => (n.pictureId && localStorage.getItem('feedbackkit-img-felt-castle-siege-' + n.pictureId) || '').length;   // kit 0.4: pictures stored separately
+    const pic = (n) => (n.picture || '').length;   // kit 0.5: the picture is inside the note
     const before = JSON.stringify((await FeedbackKit.notes()).map(n => [n.id, n.note, pic(n)]));
     Object.keys(localStorage).filter(k => k.startsWith('feedbackkit-rec-felt-castle-siege-') || k.startsWith('feedbackkit-img-felt-castle-siege-')).forEach(k => localStorage.removeItem(k));   // storage lost
     const m1 = await FeedbackKit.restoreZip(u8);

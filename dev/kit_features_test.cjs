@@ -55,7 +55,7 @@ const KEY = 'feedbackkit-rec-felt-castle-siege-', OLDKEY = 'feedbackkit-note-fel
   await p.fill('#fk-note', 'With my own screenshot.');
   await p.click('#fk-box > button:has-text("Save note")'); await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 6000 });
   n = (await notes()).find(x => x.note === 'With my own screenshot.');
-  const ownPic = n && n.pictureId ? await p.evaluate((id) => localStorage.getItem('feedbackkit-img-felt-castle-siege-' + id) || '', n.pictureId) : '';
+  const ownPic = (n && n.picture) || '';   // kit 0.5: the picture is inside the note
   ok('Saved as "own screenshot", with no drawing', n && n.pictureStatus === 'own screenshot' && n.drawn === false && /^data:image\/jpeg/.test(ownPic), n && n.pictureStatus);
 
   // Hide button, remembered across a reload (OPN-005, OPN-008).
@@ -69,13 +69,15 @@ const KEY = 'feedbackkit-rec-felt-castle-siege-', OLDKEY = 'feedbackkit-note-fel
   ok('Tapping the tab brings the button back without opening the panel', await p.evaluate(() => !document.getElementById('fk-btn').classList.contains('fk-tab') && !document.getElementById('fk-panel')));
 
   // Clearing finished notes older than 90 days, never automatically (SAV-009, SAV-016, SAV-021).
-  await p.evaluate(async (k) => {                 // an old finished note in the previous format: moved across, never changed
-    const old = JSON.parse(JSON.stringify((await FeedbackKit.notes())[0])); delete old.pictureId; delete old.revision;
-    old.id = 'nold000000001'; old.status = 'done'; old.note = 'An old finished note';
-    old.history = [{ date: '2026-01-02T10:00:00+00:00', who: 'Owner', field: 'status', action: 'changed', previous: 'fixed in development', new: 'done' }];
-    localStorage.setItem(k + old.id, JSON.stringify(old));
-    for (let i = 0; i < 20 && (await FeedbackKit.notes()).some(x => x.__legacy); i++) await new Promise(r => setTimeout(r, 100));
-  }, OLDKEY);
+  await p.evaluate(async () => {                   // the developer AI adds a version marking an old note finished (a new record, never an edit)
+    const REC = 'feedbackkit-rec-felt-castle-siege-';
+    const adapter = { put: async (n, x) => localStorage.setItem(REC + n, x), get: async (n) => localStorage.getItem(REC + n), del: async (n) => localStorage.removeItem(REC + n),
+      list: async () => ({ items: Object.keys(localStorage).filter(k => k.startsWith(REC)).map(k => ({ name: k.slice(REC.length), text: localStorage.getItem(k) })), complete: true }) };
+    const e = FeedbackKitRevlog.makeEngine(adapter, { who: 'Claude' });
+    const first = (await FeedbackKit.notes())[0]; const st = JSON.parse(JSON.stringify(first)); delete st.revision; delete st.id;
+    Object.assign(st, { status: 'done', note: 'An old finished note', history: [{ date: '2026-01-02T10:00:00+00:00', who: 'Owner', field: 'status', action: 'changed', previous: 'fixed in development', new: 'done' }] });
+    const c = await e.createNote(st, 'nold000000001'); await e.sendPlaceholder(c.placeholder); await e.send(c.change);
+  });
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
   ok('Opening Saved notes shows no stray message', !/\[object/.test(await p.textContent('#fk-saved')));
   ok('Offer to clear the 1 finished note older than 90 days', await p.locator('text=Clear 1 finished notes older than 90 days').count() === 1);
