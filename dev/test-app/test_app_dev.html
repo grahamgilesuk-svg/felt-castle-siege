@@ -1760,7 +1760,8 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     }
     var sending = {};
     function publish(entry) {
-      if (sending[entry.key]) return sending[entry.key];
+      var busy = sending[entry.key];
+      if (busy && busy.name === (entry.change && entry.change.name)) return busy.run;
       var run = Promise.resolve().then(function () { return read(); }).then(function (st) {
         var v = st.notes[entry.note];
         if (v && v.deleted && entry.change && entry.change.body && entry.change.body.kind === 'chg') return 'held: note deleted';   // any deletion, including an older kit's, holds it here
@@ -1777,8 +1778,10 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         if (isTemporary(e)) { entry.status = 'waiting'; keep(entry); throw e; }
         entry.status = 'refused: ' + (e.code || e.message); keep(entry); throw e;
       });
-      sending[entry.key] = run;
-      return run.then(function (r) { delete sending[entry.key]; return r; }, function (e) { delete sending[entry.key]; throw e; });
+      var mine = { name: entry.change && entry.change.name, run: run };
+      sending[entry.key] = mine;
+      var done = function () { if (sending[entry.key] === mine) delete sending[entry.key]; };
+      return run.then(function (r) { done(); return r; }, function (e) { done(); throw e; });
     }
     function outcomeErr(out) {
       if (out === 'held: storage incomplete') return err('temporary', 'Storage can\'t be read completely yet; it is kept on this device and will be sent later');
@@ -1801,7 +1804,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         if (existing) return existing;
         return makeRecord().then(function (r) {
           var entry = { note: noteId, first: !!first, ph: r.placeholder || null, change: { name: r.change.name, text: r.change.text, fp: r.change.fp, body: r.change.body }, status: 'waiting', ck: ck };
-          entry.key = first && !lget(OUT + noteId) ? OUT + noteId : OUT + noteId + '-' + entry.change.name;
+          entry.key = OUT + noteId + '-' + entry.change.name;   // one name per distinct version, so two versions never share a slot or a send (0.5.3 waiting copy)
           if (!keep(entry)) entry.notKept = true;
           lput(ck, entry.change.name);
           return entry;

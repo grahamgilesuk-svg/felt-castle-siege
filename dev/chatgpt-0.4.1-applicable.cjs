@@ -17,6 +17,9 @@ const note = (id='one', words='Original words') => ({format:'1',id,revision:1,no
 const view = async (e,id='one') => (await e.read()).notes[id];
 const body = t => JSON.parse(JSON.parse(t).b);
 const allChanges = (w,id='one') => [...w.records].filter(([k])=>k.startsWith('chg-'+id+'-')).map(([k,t])=>({name:k,body:body(t),text:t}));
+// Labelled change (kit 0.5.3): each prepared version now has its own name, feedbackkit-prep-test-<note>-<record>,
+// so J21 accepts any prepared copy of that note. What it checks is unchanged: nothing sent, copy still on the device.
+function hasPrep(local, id) { for (let i = 0; i < local.length; i++) { const k = local.key(i); if (k && k.startsWith('feedbackkit-prep-test-' + id)) return true; } return false; }
 function memory() {
   const m = new Map();
   return { m, get length(){return m.size;},key:i=>[...m.keys()][i],getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k) };
@@ -100,7 +103,7 @@ async function test(label,fn){
     const old={...c.change,name:'chg-'+c.change.body.note+'-'+c.change.body.id};
     local.setItem('feedbackkit-prep-test-one',JSON.stringify({ph:c.placeholder,change:old}));
     const store=w.device({local});await store.retryPictures();const out=await result(store.save(note('one','Queued before upgrade')));const l=await store.list();
-    return {ok:l.some(n=>n.note==='Queued before upgrade'),actual:{out,visible:l.map(n=>n.note),localPrepared:!!local.getItem('feedbackkit-prep-test-one')}};
+    return {ok:l.some(n=>n.note==='Queued before upgrade'),actual:{out,visible:l.map(n=>n.note),localPrepared:hasPrep(local,'one')}};
   });
   await test('J06 first prepared copy fails before initial save; second distinct copy must not acknowledge the first instead',async()=>{
     const w=world(),a=w.device();w.beforePut=async k=>{if(k.startsWith('chg-'))throw error('temporary');};
@@ -199,7 +202,7 @@ async function test(label,fn){
     const waiting=await result(a.save(note('one','Old local words')));w.beforePut=null;
     const b=w.device({local,legacy:{notes:async()=>[],deleted:async()=>['one']}});
     await b.retryPictures();const l=await b.list();
-    return {ok:!allChanges(w).length&&!!local.getItem('feedbackkit-prep-test-one'),actual:{waiting,stored:allChanges(w).map(x=>x.body.state.note),visible:l.map(n=>n.note),localPrepared:!!local.getItem('feedbackkit-prep-test-one')}};
+    return {ok:!allChanges(w).length&&hasPrep(local,'one'),actual:{waiting,stored:allChanges(w).map(x=>x.body.state.note),visible:l.map(n=>n.note),localPrepared:hasPrep(local,'one')}};
   });
   console.log('TOTAL '+pass+' passed, '+fail+' failed.');
   process.exitCode=fail?1:0;
