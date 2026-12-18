@@ -79,7 +79,39 @@
     return new Blob([arr], { type: (parts[0].match(/data:([^;]+)/) || [])[1] || 'image/jpeg' });
   }
   var kitErrors = [];
-  function kitError(msg) { kitErrors.push({ time: isoLocal(new Date()), message: cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
+  var SENS = S.sensitive === true, PRIV = S.privacy || {}, PV = global.FeedbackKitPrivacy;
+  // Only the kit's own fixed messages go in its error list in a sensitive app (PRV-072).
+  function kitError(msg, fixed) { kitErrors.push({ time: isoLocal(new Date()), message: SENS ? (fixed || 'Unexpected kit error') : cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
+  // ---------- privacy for automatic evidence in a sensitive app (PRV-018 to PRV-023, PRV-031, PRV-062, PRV-063, PRV-071) ----------
+  var hiddenCount = 0;
+  function safeText(s) {                                                          // PRV-018, PRV-022: check before shortening (PRV-023)
+    if (!SENS) return s;
+    try { var r = PV.hide(s, S); hiddenCount += r.count; return r.text; } catch (e) { kitError('', 'Privacy check failed on text'); return 'withheld (privacy check failed)'; }
+  }
+  function inSafeArea(node) {
+    var areas = PRIV.safeAreas || [];
+    return !!(node && node.closest && areas.some(function (sel) { try { return !!node.closest(sel); } catch (e) { return false; } }));
+  }
+  function safeReason(r) {                                                        // PRV-063
+    if (!SENS || !r) return r;
+    r = String(r);
+    return /second|time/i.test(r) ? 'timed out' : /permission|grant/i.test(r) ? 'no permission' : /network|connection|offline/i.test(r) ? 'no connection' :
+      /full|quota/i.test(r) ? 'storage full' : /refus|reject/i.test(r) ? 'refused by the store' : /survey|covering/i.test(r) ? r : 'unknown error';
+  }
+  function safeState(ev) {                                                        // PRV-021, PRV-038 to PRV-041
+    if (!SENS || !ev || !ev.report || typeof ev.report !== 'object') return ev;
+    var named = PRIV.safeState || {}, kept = {}, out = 0;
+    Object.keys(ev.report).forEach(function (k) {
+      var type = named[k], v = ev.report[k];
+      if (!type) { out++; return; }
+      var okv = type === 'number' ? typeof v === 'number' && isFinite(v) : type === 'yes or no' ? typeof v === 'boolean' :
+        (type && Array.isArray(type.oneOf)) ? type.oneOf.indexOf(v) >= 0 : false;
+      kept[k] = okv ? v : 'withheld (not a safe value)';
+    });
+    var r = { status: ev.status, report: kept };
+    if (out) r.leftOut = out + ' items left out for privacy';
+    return r;
+  }
 
   // ---------- local queue: notes waiting to save (SAV-004, SAV-012, SAV-018, GEN-015, PRV-033, PRV-076) ----------
   var QKEY = 'feedbackkit-queue-' + (S.appId || 'app'), QMAX = 20;
@@ -116,16 +148,29 @@
 
   // ---------- rolling context (CTX-003) ----------
   var taps = [], hostErrors = [];
-  function screenName() { try { return cut(host.screenName() || 'unavailable', 80); } catch (e) { return 'unavailable'; } }
+  function screenName() {
+    try {
+      var n = host.screenName() || 'unavailable';
+      if (SENS) return (PRIV.screens || []).indexOf(n) >= 0 ? cut(n, 80) : '[hidden]';                 // PRV-062
+      return cut(n, 80);
+    } catch (e) { return 'unavailable'; }
+  }
   doc.addEventListener('pointerdown', function (e) {
     if (panel && panel.contains(e.target)) return;
     if (button && button.contains(e.target)) return;
     var t = e.target, label = t.getAttribute && (t.getAttribute('aria-label') || t.id || t.textContent) || t.tagName;
-    taps.push({ time: isoLocal(new Date()), screen: screenName(), control: cut(String(label).trim(), 50) });
+    label = String(label).trim();
+    if (SENS) label = inSafeArea(t) ? safeText(label) : '[hidden]';                                     // PRV-019, PRV-018
+    taps.push({ time: isoLocal(new Date()), screen: screenName(), control: cut(label, 50) });
     if (taps.length > 15) taps.shift();
   }, true);
   global.addEventListener('error', function (e) {
-    hostErrors.push({ time: isoLocal(new Date()), message: cut(e.message, 200) });
+    var m = e.message;
+    if (SENS && (PRIV.safeErrors || []).indexOf(String(m).replace(/^Uncaught (\w*Error: )?/, '')) < 0) {   // PRV-071
+      var file = String(e.filename || '').split('/').pop().split('?')[0] || 'unknown file';
+      m = 'Error message withheld (' + ((e.error && e.error.name) || 'Error') + ', ' + file + ':' + (e.lineno || 0) + ')';
+    }
+    hostErrors.push({ time: isoLocal(new Date()), message: cut(m, 200) });
     if (hostErrors.length > 10) hostErrors.shift();
   });
 
@@ -182,19 +227,23 @@
       if (!session.wasPaused && host.pause) host.pause();                            // CAP-019 (games)
       session.pauseStatus = host.pauseStatus ? host.pauseStatus() : 'not applicable';
       session.waypoint = {                                                           // CTX-001: at the press
-        screen: screenName(), heading: cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),
+        screen: screenName(), heading: SENS ? ((PRIV.screens || []).indexOf(doc.title) >= 0 ? cut(doc.title, 80) : '[hidden]') : cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),
         screenSize: global.innerWidth + ' by ' + global.innerHeight,
-        device: cut(global.navigator.userAgent, 160),
+        device: cut(safeText(global.navigator.userAgent), 160),
         touch: ('ontouchstart' in global || (global.navigator.maxTouchPoints || 0) > 0) ? 'touch screen' : 'no touch screen', // CTX-011
         mode: global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
         time: isoLocal(pressed), appVersion: S.appVersion || 'unavailable', kitVersion: KIT_VERSION,
         taps: taps.slice(), errors: hostErrors.slice()
       };
       try { session.evidence = host.evidence ? host.evidence() : null; } catch (e) { session.evidence = { status: 'unavailable (failed)' }; }
+      if (host.kind !== 'game') session.evidence = safeState(session.evidence);
+      if (SENS && host.kind === 'game' && session.evidence) session.evidence = { status: 'withheld' };   // PRV-067 until a game names its safe fields
     } catch (err) { return failOpen(err); }
     Promise.resolve().then(function () { return host.capture(); }).then(function (c) {
       session.picture = c && c.picture || null;
       session.capture = c || { result: 'failed', reason: 'no picture' };
+      if (SENS && host.kind === 'game' && !(c && c.covered === true)) { session.picture = null; session.capture = { result: 'withheld', reason: 'game frame not covered' }; } // PRV-068
+      if (session.capture.reason) session.capture.reason = safeReason(session.capture.reason);
     }, function (err) {
       session.picture = null; session.capture = { result: 'failed', reason: String(err && err.message || err) };
     }).then(function () {
@@ -233,7 +282,9 @@
       box.appendChild(tools);
       if (session.capture.result === 'known incomplete') box.appendChild(el('div', { class: 'fk-small' }, 'Some parts of the screen may be missing from this picture: ' + (session.capture.skipped || []).join(', ') + '.'));
     } else {
-      box.appendChild(el('div', { class: 'fk-msg' }, 'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
+      box.appendChild(el('div', { class: 'fk-msg' }, session.capture && session.capture.result === 'withheld' ?
+        'The picture wasn\'t kept because private parts of the screen couldn\'t be covered. Your note and where you were will still be saved.' :   // PRV-054
+        'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
     }
     var kinds = el('div', null);
     var bP = el('button', { class: 'fk-on', onclick: function () { kind = 'problem'; bP.className = 'fk-on'; bI.className = ''; } }, 'Problem');
@@ -242,14 +293,32 @@
     box.appendChild(el('label', { for: 'fk-note' }, 'What\'s wrong, or what would you like?'));
     noteBox = el('textarea', { id: 'fk-note' });
     try { noteBox.value = global.localStorage.getItem(DRAFT_KEY) || ''; } catch (e) {}  // EXP-005
-    var counter = el('div', { class: 'fk-small' });
+    var counter = el('div', { class: 'fk-small' }), warn = el('div', { id: 'fk-warn' }), warnTimer = null;
+    function showWarnings() {                                                       // PRV-042: a line, nothing more
+      warn.textContent = '';
+      if (!SENS) return;
+      PV.find(noteBox.value, S).forEach(function (d) {
+        var line = el('div', { class: 'fk-small' }, 'This may be a private detail: ' + d.text + ' ');
+        line.appendChild(el('button', { onclick: function () { removeDetail(d.text); } }, 'Remove'));
+        warn.appendChild(line);
+      });
+    }
+    function removeDetail(detail) {                                                 // PRV-026, PRV-028, PRV-029
+      noteBox.value = PV.remove(noteBox.value, detail);
+      try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
+      session.removals = (session.removals || 0) + 1;
+      showWarnings();
+    }
+    session.removeDetail = removeDetail;
     noteBox.addEventListener('input', function () {
+      clearTimeout(warnTimer); warnTimer = setTimeout(showWarnings, 2000);
       try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
       var left = NOTE_LIMIT - noteBox.value.length;
       counter.textContent = left < 0 ? 'Your note is ' + (-left) + ' characters over the limit. Shorten it to save.' : (left <= 200 ? left + ' characters left' : '');
       saveBtn.disabled = left < 0;
     });
-    box.appendChild(noteBox); box.appendChild(counter);
+    box.appendChild(noteBox); box.appendChild(counter); box.appendChild(warn);
+    if (noteBox.value) setTimeout(showWarnings, 0);                                // a kept draft put back (PRV-042)
     if (platform.ask) buildChat(box);
     msg = el('div', { class: 'fk-msg', role: 'status' });
     box.appendChild(msg);
@@ -298,7 +367,29 @@
     var log = el('div', { id: 'fk-log' });
     chat.appendChild(log);
     var askBox = el('textarea', { id: 'fk-ask', rows: '2', placeholder: (host.chatPlaceholder || 'For example: why does this look wrong?') });
-    var send = el('button', { class: 'fk-on', onclick: function () { var q = askBox.value.trim(); if (q) askAI(q, log, askBox, send); } }, 'Ask ' + platform.aiName);
+    var send = el('button', { class: 'fk-on', onclick: function () {
+      var q = askBox.value.trim(); if (!q) return;
+      if (SENS) {                                                                     // CHT-009, CHT-010
+        var words = [q, noteBox ? noteBox.value : ''].concat(session.chat.map(function (m) { return m.who === OWNER ? m.text : ''; })).join('\n');
+        var found = PV.find(words, S);
+        if (found.length) {
+          var old = doc.getElementById('fk-chatcheck'); if (old) old.remove();
+          var c2 = el('div', { id: 'fk-chatcheck', style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
+          found.forEach(function (d) { c2.appendChild(el('div', { class: 'fk-small' }, 'This may be a private detail: ' + d.text)); });
+          c2.appendChild(el('button', { class: 'fk-on', onclick: function () {
+            var q2 = PV.removeAll(askBox.value, S);
+            if (noteBox) { var before = noteBox.value; noteBox.value = PV.removeAll(noteBox.value, S); if (noteBox.value !== before) { session.removals = (session.removals || 0) + 1; try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {} } }
+            session.chat.forEach(function (m) { if (m.who === OWNER) m.text = PV.removeAll(m.text, S); });
+            c2.remove(); askAI(q2.trim(), log, askBox, send);
+          } }, 'Remove and send'));
+          c2.appendChild(el('button', { onclick: function () { c2.remove(); askAI(q, log, askBox, send); } }, 'Send as written'));
+          c2.appendChild(el('button', { onclick: function () { c2.remove(); } }, 'Cancel'));
+          chat.insertBefore(c2, send.nextSibling);
+          return;
+        }
+      }
+      askAI(q, log, askBox, send);
+    } }, 'Ask ' + platform.aiName);
     chat.appendChild(askBox); chat.appendChild(send);
     chat.appendChild(el('div', { class: 'fk-small' }, platform.aiName + ' sees this picture and the facts about this moment. ' + (platform.aiCostNote || '') + ' The conversation is saved with the note.'));
     box.appendChild(chat);
@@ -325,6 +416,7 @@
     msgs.push({ role: 'user', content: question });
     var pic = currentPicture();
     platform.ask(msgs, { tools: ctx.tools || [], picture: pic ? dataUrlToBlob(pic) : null, onText: function (t) { reply.textContent = t; } }).then(function (text) {
+      if (SENS) text = PV.hide(text, S).text;                                        // CHT-011
       reply.textContent = text;
       session.chat.push({ who: platform.aiName, text: text, time: isoLocal(new Date()) });
     }, function (err) {
@@ -334,8 +426,29 @@
   }
 
   // ---------- F6 save ----------
-  function saveNote() {
+  function saveNote(asWritten) {
     var words = noteBox.value;
+    if (SENS && asWritten !== true && !saving) {                                    // PRV-024, PRV-025, PRV-055
+      var found = PV.find(words, S);
+      if (found.length) {
+        var old = doc.getElementById('fk-check'); if (old) old.remove();
+        var q = el('div', { id: 'fk-check', style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
+        q.appendChild(el('div', null, 'This note may contain private details:'));
+        found.forEach(function (d) {
+          var line = el('div', { class: 'fk-small' }, d.text + ' ');
+          line.appendChild(el('button', { onclick: function () { session.removeDetail(d.text); line.remove(); } }, 'Remove'));
+          q.appendChild(line);
+        });
+        q.appendChild(el('button', { class: 'fk-on', onclick: function () {
+          PV.find(noteBox.value, S).forEach(function (d) { session.removeDetail(d.text); });
+          q.remove(); saveNote(true);
+        } }, 'Remove all and save'));
+        q.appendChild(el('button', { onclick: function () { q.remove(); saveNote(true); } }, 'Save as written'));
+        q.appendChild(el('button', { onclick: function () { q.remove(); } }, 'Keep editing'));
+        msg.parentNode.insertBefore(q, msg);
+        return;
+      }
+    }
     if (!words.trim() && !strokes.length && !session.chat.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
     if (saving) return;                                                             // SAV-002
     saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
@@ -349,6 +462,12 @@
       waypoint: session.waypoint, chat: session.chat, status: 'waiting', reply: '', fixedIn: '',
       history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
     };
+    for (var ri = 0; ri < (session.removals || 0); ri++) note.history.push({ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'removed a private detail' }); // PRV-029, never the words
+    if (SENS) {                                                                       // PRV-031, PRV-053
+      var withheld = (c.result === 'withheld' ? 1 : 0) + (session.evidence && session.evidence.leftOut ? parseInt(session.evidence.leftOut, 10) : 0);
+      var hid = JSON.stringify(note.waypoint).split('[hidden]').length - 1;
+      note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
+    }
     note[host.evidenceField || 'state'] = session.evidence;
     withTimeout(platform.store.save(note), 15000).then(function () {
       clearDraft();
@@ -484,7 +603,11 @@
       return zipBuild(files);
     });
   }
-  function saveZip(name, out, notes) {                                              // HND-002, HND-005, HND-006, HND-015
+  function saveZip(name, out, notes, confirmed) {                                   // HND-002, HND-005, HND-006, HND-015
+    if (SENS && !confirmed) {                                                        // PRV-034
+      ask(out.parentNode || panel, 'This file may hold health, money or case details. Keep it somewhere private.', 'Export', 'Cancel').then(function (y) { if (y) saveZip(name, out, notes, true); });
+      return;
+    }
     buildZip(notes).then(function (bytes) { return platform.saveFile(name, new Blob([bytes], { type: 'application/zip' })); }).then(function (m) {
       out.textContent = m || ('Exported "' + name + '".');
     }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; });
@@ -666,6 +789,9 @@
   }
   function start() {
     if (!host) { mode = 'hidden (no app connection)'; kitError('no app connection'); return; }
+    if (SENS && (!PV || !(PRIV.screens || []).length || !(PRIV.safeAreas || []).length)) {         // PRV-004
+      mode = 'hidden (privacy settings missing)'; kitError('', 'Privacy settings missing'); return;
+    }
     try { if (host.attach) host.attach(); } catch (e) { kitError('attach: ' + e.message); }
     tryPlatforms(0).catch(function (err) { kitError('start: ' + (err && err.message)); mode = 'hidden (could not start)'; });
   }

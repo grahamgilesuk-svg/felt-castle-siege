@@ -79,6 +79,102 @@
 <script id="feedback-kit-settings">
 window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", appId: "reading-list-test", allowWithoutIdentityCheck: true, developerAIName: "Claude", appVersion: "1.0-dev" };
 </script>
+<script id="feedback-kit-privacy">
+/* Feedback Kit privacy checks (0.3). The same file in every app.
+   Finds private details in text (PRV-005 to PRV-013), applying the edge rule (PRV-057) and
+   treating overlapping matches as one detail (PRV-058). Used for automatic evidence, which is
+   hidden as "[hidden]" (PRV-018), and for the owner's own words, which are only ever offered for
+   removal (PRV-024 to PRV-027, PRV-042). Works in a browser and in Node for testing. */
+(function (root) {
+  'use strict';
+  var ALNUM = /[A-Za-z0-9]/;
+  function edgesPass(text, start, end) {                                          // PRV-057
+    var before = start === 0 || !ALNUM.test(text.charAt(start - 1));
+    var after = end >= text.length || !ALNUM.test(text.charAt(end));
+    return before && after;
+  }
+  function all(re, text, test) {
+    var out = [], m; re.lastIndex = 0;
+    while ((m = re.exec(text))) {
+      if (m[0].length === 0) { re.lastIndex++; continue; }
+      if (!test || test(m[0])) out.push({ start: m.index, end: m.index + m[0].length });
+    }
+    return out;
+  }
+  function digits(s) { return s.replace(/\D/g, ''); }
+  var BUILT_IN = [
+    // PRV-005 email address
+    function (t) { return all(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, t); },
+    // PRV-006 phone: 10 or 11 digits from 0, or 44 and 10 more digits after + or 00
+    function (t) {
+      return all(/(?:\+|00)44[\s.\-]?(?:\(0\)[\s.\-]?)?(?:[\s.\-()]?\d){10}/g, t)
+        .concat(all(/\(?0(?:[\s.\-()]?\d){9,10}/g, t, function (s) { var d = digits(s); return d.length === 10 || d.length === 11; }));
+    },
+    // PRV-007 any run of exactly 10 digits, plain or 3-3-4
+    function (t) { return all(/\d{10}|\d{3}[ -]\d{3}[ -]\d{4}/g, t); },
+    // PRV-008 National Insurance number
+    function (t) { return all(/[A-Za-z]{2} ?\d{2} ?\d{2} ?\d{2} ?[A-Da-d]/g, t); },
+    // PRV-009 full UK postcode
+    function (t) { return all(/[A-Za-z]{1,2}\d[A-Za-z\d]? ?\d[A-Za-z]{2}/g, t); },
+    // PRV-010 13 to 19 digits, spaces or hyphens allowed between digits
+    function (t) { return all(/\d(?:[ -]?\d){12,18}/g, t); },
+    // PRV-011 and PRV-012 sort codes and account numbers
+    function (t) {
+      var found = all(/\d{2}[-\s.]\d{2}[-\s.]\d{2}/g, t), lower = t.toLowerCase(), i = -1;
+      while ((i = lower.indexOf('sort code', i + 1)) >= 0) {
+        var from = i + 9, window = t.slice(from, from + 26), m = /\d{6}/.exec(window);
+        if (m && m.index <= 20) found.push({ start: from + m.index, end: from + m.index + 6 });
+      }
+      var anchors = all(/account|acct|acc|a\/c/gi, t).map(function (a) { return a.end; })
+        .concat(found.map(function (f) { return f.end; }));
+      anchors.forEach(function (a) {
+        var re = /\d{4} ?\d{4}/g, m; re.lastIndex = a;
+        while ((m = re.exec(t)) && m.index - a <= 30) {
+          if (m.index >= a) { found.push({ start: m.index, end: m.index + m[0].length }); break; }
+        }
+      });
+      return found;
+    }
+  ];
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function find(text, settings) {                                                 // every private detail in text
+    text = String(text == null ? '' : text);
+    var p = (settings && settings.privacy) || {}, spans = [];
+    BUILT_IN.forEach(function (f) { spans = spans.concat(f(text)); });
+    (p.privateWords || []).forEach(function (w) {                                 // PRV-013 words: any case, whole
+      if (w) spans = spans.concat(all(new RegExp(escapeRe(w), 'gi'), text));
+    });
+    (p.privatePatterns || []).forEach(function (pat) {                            // PRV-013 patterns: exactly as written
+      try { spans = spans.concat(all(new RegExp(pat, 'g'), text)); } catch (e) { /* a broken pattern is a fitting fault */ }
+    });
+    spans = spans.filter(function (s) { return edgesPass(text, s.start, s.end); });
+    spans.sort(function (a, b) { return a.start - b.start || b.end - a.end; });
+    var merged = [];                                                               // PRV-058
+    spans.forEach(function (s) {
+      var last = merged[merged.length - 1];
+      if (last && s.start < last.end) last.end = Math.max(last.end, s.end);
+      else merged.push({ start: s.start, end: s.end });
+    });
+    return merged.map(function (s) { return { start: s.start, end: s.end, text: text.slice(s.start, s.end) }; });
+  }
+  function replace(text, spans, word) {
+    var out = '', at = 0;
+    spans.forEach(function (s) { out += text.slice(at, s.start) + word; at = s.end; });
+    return out + text.slice(at);
+  }
+  var api = {
+    find: find,
+    hide: function (text, settings) { text = String(text == null ? '' : text); var s = find(text, settings); return { text: replace(text, s, '[hidden]'), count: s.length }; },      // PRV-018
+    remove: function (text, detail) {                                              // PRV-026: only that detail, nothing else
+      var t = String(text), i = t.indexOf(detail);
+      return i < 0 ? t : t.slice(0, i) + '[removed]' + t.slice(i + detail.length);
+    },
+    removeAll: function (text, settings) { text = String(text == null ? '' : text); return replace(text, find(text, settings), '[removed]'); }
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.FeedbackKitPrivacy = api;
+})(typeof window !== 'undefined' ? window : this);
+</script>
 <script id="feedback-kit-core">
 /* Feedback Kit core 0.2 (development builds only).
    The same file in every app. It holds the button, the panel, drawing, the note, saving rules,
@@ -161,7 +257,39 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     return new Blob([arr], { type: (parts[0].match(/data:([^;]+)/) || [])[1] || 'image/jpeg' });
   }
   var kitErrors = [];
-  function kitError(msg) { kitErrors.push({ time: isoLocal(new Date()), message: cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
+  var SENS = S.sensitive === true, PRIV = S.privacy || {}, PV = global.FeedbackKitPrivacy;
+  // Only the kit's own fixed messages go in its error list in a sensitive app (PRV-072).
+  function kitError(msg, fixed) { kitErrors.push({ time: isoLocal(new Date()), message: SENS ? (fixed || 'Unexpected kit error') : cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
+  // ---------- privacy for automatic evidence in a sensitive app (PRV-018 to PRV-023, PRV-031, PRV-062, PRV-063, PRV-071) ----------
+  var hiddenCount = 0;
+  function safeText(s) {                                                          // PRV-018, PRV-022: check before shortening (PRV-023)
+    if (!SENS) return s;
+    try { var r = PV.hide(s, S); hiddenCount += r.count; return r.text; } catch (e) { kitError('', 'Privacy check failed on text'); return 'withheld (privacy check failed)'; }
+  }
+  function inSafeArea(node) {
+    var areas = PRIV.safeAreas || [];
+    return !!(node && node.closest && areas.some(function (sel) { try { return !!node.closest(sel); } catch (e) { return false; } }));
+  }
+  function safeReason(r) {                                                        // PRV-063
+    if (!SENS || !r) return r;
+    r = String(r);
+    return /second|time/i.test(r) ? 'timed out' : /permission|grant/i.test(r) ? 'no permission' : /network|connection|offline/i.test(r) ? 'no connection' :
+      /full|quota/i.test(r) ? 'storage full' : /refus|reject/i.test(r) ? 'refused by the store' : /survey|covering/i.test(r) ? r : 'unknown error';
+  }
+  function safeState(ev) {                                                        // PRV-021, PRV-038 to PRV-041
+    if (!SENS || !ev || !ev.report || typeof ev.report !== 'object') return ev;
+    var named = PRIV.safeState || {}, kept = {}, out = 0;
+    Object.keys(ev.report).forEach(function (k) {
+      var type = named[k], v = ev.report[k];
+      if (!type) { out++; return; }
+      var okv = type === 'number' ? typeof v === 'number' && isFinite(v) : type === 'yes or no' ? typeof v === 'boolean' :
+        (type && Array.isArray(type.oneOf)) ? type.oneOf.indexOf(v) >= 0 : false;
+      kept[k] = okv ? v : 'withheld (not a safe value)';
+    });
+    var r = { status: ev.status, report: kept };
+    if (out) r.leftOut = out + ' items left out for privacy';
+    return r;
+  }
 
   // ---------- local queue: notes waiting to save (SAV-004, SAV-012, SAV-018, GEN-015, PRV-033, PRV-076) ----------
   var QKEY = 'feedbackkit-queue-' + (S.appId || 'app'), QMAX = 20;
@@ -198,16 +326,29 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
 
   // ---------- rolling context (CTX-003) ----------
   var taps = [], hostErrors = [];
-  function screenName() { try { return cut(host.screenName() || 'unavailable', 80); } catch (e) { return 'unavailable'; } }
+  function screenName() {
+    try {
+      var n = host.screenName() || 'unavailable';
+      if (SENS) return (PRIV.screens || []).indexOf(n) >= 0 ? cut(n, 80) : '[hidden]';                 // PRV-062
+      return cut(n, 80);
+    } catch (e) { return 'unavailable'; }
+  }
   doc.addEventListener('pointerdown', function (e) {
     if (panel && panel.contains(e.target)) return;
     if (button && button.contains(e.target)) return;
     var t = e.target, label = t.getAttribute && (t.getAttribute('aria-label') || t.id || t.textContent) || t.tagName;
-    taps.push({ time: isoLocal(new Date()), screen: screenName(), control: cut(String(label).trim(), 50) });
+    label = String(label).trim();
+    if (SENS) label = inSafeArea(t) ? safeText(label) : '[hidden]';                                     // PRV-019, PRV-018
+    taps.push({ time: isoLocal(new Date()), screen: screenName(), control: cut(label, 50) });
     if (taps.length > 15) taps.shift();
   }, true);
   global.addEventListener('error', function (e) {
-    hostErrors.push({ time: isoLocal(new Date()), message: cut(e.message, 200) });
+    var m = e.message;
+    if (SENS && (PRIV.safeErrors || []).indexOf(String(m).replace(/^Uncaught (\w*Error: )?/, '')) < 0) {   // PRV-071
+      var file = String(e.filename || '').split('/').pop().split('?')[0] || 'unknown file';
+      m = 'Error message withheld (' + ((e.error && e.error.name) || 'Error') + ', ' + file + ':' + (e.lineno || 0) + ')';
+    }
+    hostErrors.push({ time: isoLocal(new Date()), message: cut(m, 200) });
     if (hostErrors.length > 10) hostErrors.shift();
   });
 
@@ -264,19 +405,23 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       if (!session.wasPaused && host.pause) host.pause();                            // CAP-019 (games)
       session.pauseStatus = host.pauseStatus ? host.pauseStatus() : 'not applicable';
       session.waypoint = {                                                           // CTX-001: at the press
-        screen: screenName(), heading: cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),
+        screen: screenName(), heading: SENS ? ((PRIV.screens || []).indexOf(doc.title) >= 0 ? cut(doc.title, 80) : '[hidden]') : cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),
         screenSize: global.innerWidth + ' by ' + global.innerHeight,
-        device: cut(global.navigator.userAgent, 160),
+        device: cut(safeText(global.navigator.userAgent), 160),
         touch: ('ontouchstart' in global || (global.navigator.maxTouchPoints || 0) > 0) ? 'touch screen' : 'no touch screen', // CTX-011
         mode: global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
         time: isoLocal(pressed), appVersion: S.appVersion || 'unavailable', kitVersion: KIT_VERSION,
         taps: taps.slice(), errors: hostErrors.slice()
       };
       try { session.evidence = host.evidence ? host.evidence() : null; } catch (e) { session.evidence = { status: 'unavailable (failed)' }; }
+      if (host.kind !== 'game') session.evidence = safeState(session.evidence);
+      if (SENS && host.kind === 'game' && session.evidence) session.evidence = { status: 'withheld' };   // PRV-067 until a game names its safe fields
     } catch (err) { return failOpen(err); }
     Promise.resolve().then(function () { return host.capture(); }).then(function (c) {
       session.picture = c && c.picture || null;
       session.capture = c || { result: 'failed', reason: 'no picture' };
+      if (SENS && host.kind === 'game' && !(c && c.covered === true)) { session.picture = null; session.capture = { result: 'withheld', reason: 'game frame not covered' }; } // PRV-068
+      if (session.capture.reason) session.capture.reason = safeReason(session.capture.reason);
     }, function (err) {
       session.picture = null; session.capture = { result: 'failed', reason: String(err && err.message || err) };
     }).then(function () {
@@ -315,7 +460,9 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       box.appendChild(tools);
       if (session.capture.result === 'known incomplete') box.appendChild(el('div', { class: 'fk-small' }, 'Some parts of the screen may be missing from this picture: ' + (session.capture.skipped || []).join(', ') + '.'));
     } else {
-      box.appendChild(el('div', { class: 'fk-msg' }, 'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
+      box.appendChild(el('div', { class: 'fk-msg' }, session.capture && session.capture.result === 'withheld' ?
+        'The picture wasn\'t kept because private parts of the screen couldn\'t be covered. Your note and where you were will still be saved.' :   // PRV-054
+        'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
     }
     var kinds = el('div', null);
     var bP = el('button', { class: 'fk-on', onclick: function () { kind = 'problem'; bP.className = 'fk-on'; bI.className = ''; } }, 'Problem');
@@ -324,14 +471,32 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     box.appendChild(el('label', { for: 'fk-note' }, 'What\'s wrong, or what would you like?'));
     noteBox = el('textarea', { id: 'fk-note' });
     try { noteBox.value = global.localStorage.getItem(DRAFT_KEY) || ''; } catch (e) {}  // EXP-005
-    var counter = el('div', { class: 'fk-small' });
+    var counter = el('div', { class: 'fk-small' }), warn = el('div', { id: 'fk-warn' }), warnTimer = null;
+    function showWarnings() {                                                       // PRV-042: a line, nothing more
+      warn.textContent = '';
+      if (!SENS) return;
+      PV.find(noteBox.value, S).forEach(function (d) {
+        var line = el('div', { class: 'fk-small' }, 'This may be a private detail: ' + d.text + ' ');
+        line.appendChild(el('button', { onclick: function () { removeDetail(d.text); } }, 'Remove'));
+        warn.appendChild(line);
+      });
+    }
+    function removeDetail(detail) {                                                 // PRV-026, PRV-028, PRV-029
+      noteBox.value = PV.remove(noteBox.value, detail);
+      try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
+      session.removals = (session.removals || 0) + 1;
+      showWarnings();
+    }
+    session.removeDetail = removeDetail;
     noteBox.addEventListener('input', function () {
+      clearTimeout(warnTimer); warnTimer = setTimeout(showWarnings, 2000);
       try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
       var left = NOTE_LIMIT - noteBox.value.length;
       counter.textContent = left < 0 ? 'Your note is ' + (-left) + ' characters over the limit. Shorten it to save.' : (left <= 200 ? left + ' characters left' : '');
       saveBtn.disabled = left < 0;
     });
-    box.appendChild(noteBox); box.appendChild(counter);
+    box.appendChild(noteBox); box.appendChild(counter); box.appendChild(warn);
+    if (noteBox.value) setTimeout(showWarnings, 0);                                // a kept draft put back (PRV-042)
     if (platform.ask) buildChat(box);
     msg = el('div', { class: 'fk-msg', role: 'status' });
     box.appendChild(msg);
@@ -380,7 +545,29 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     var log = el('div', { id: 'fk-log' });
     chat.appendChild(log);
     var askBox = el('textarea', { id: 'fk-ask', rows: '2', placeholder: (host.chatPlaceholder || 'For example: why does this look wrong?') });
-    var send = el('button', { class: 'fk-on', onclick: function () { var q = askBox.value.trim(); if (q) askAI(q, log, askBox, send); } }, 'Ask ' + platform.aiName);
+    var send = el('button', { class: 'fk-on', onclick: function () {
+      var q = askBox.value.trim(); if (!q) return;
+      if (SENS) {                                                                     // CHT-009, CHT-010
+        var words = [q, noteBox ? noteBox.value : ''].concat(session.chat.map(function (m) { return m.who === OWNER ? m.text : ''; })).join('\n');
+        var found = PV.find(words, S);
+        if (found.length) {
+          var old = doc.getElementById('fk-chatcheck'); if (old) old.remove();
+          var c2 = el('div', { id: 'fk-chatcheck', style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
+          found.forEach(function (d) { c2.appendChild(el('div', { class: 'fk-small' }, 'This may be a private detail: ' + d.text)); });
+          c2.appendChild(el('button', { class: 'fk-on', onclick: function () {
+            var q2 = PV.removeAll(askBox.value, S);
+            if (noteBox) { var before = noteBox.value; noteBox.value = PV.removeAll(noteBox.value, S); if (noteBox.value !== before) { session.removals = (session.removals || 0) + 1; try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {} } }
+            session.chat.forEach(function (m) { if (m.who === OWNER) m.text = PV.removeAll(m.text, S); });
+            c2.remove(); askAI(q2.trim(), log, askBox, send);
+          } }, 'Remove and send'));
+          c2.appendChild(el('button', { onclick: function () { c2.remove(); askAI(q, log, askBox, send); } }, 'Send as written'));
+          c2.appendChild(el('button', { onclick: function () { c2.remove(); } }, 'Cancel'));
+          chat.insertBefore(c2, send.nextSibling);
+          return;
+        }
+      }
+      askAI(q, log, askBox, send);
+    } }, 'Ask ' + platform.aiName);
     chat.appendChild(askBox); chat.appendChild(send);
     chat.appendChild(el('div', { class: 'fk-small' }, platform.aiName + ' sees this picture and the facts about this moment. ' + (platform.aiCostNote || '') + ' The conversation is saved with the note.'));
     box.appendChild(chat);
@@ -407,6 +594,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     msgs.push({ role: 'user', content: question });
     var pic = currentPicture();
     platform.ask(msgs, { tools: ctx.tools || [], picture: pic ? dataUrlToBlob(pic) : null, onText: function (t) { reply.textContent = t; } }).then(function (text) {
+      if (SENS) text = PV.hide(text, S).text;                                        // CHT-011
       reply.textContent = text;
       session.chat.push({ who: platform.aiName, text: text, time: isoLocal(new Date()) });
     }, function (err) {
@@ -416,8 +604,29 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   }
 
   // ---------- F6 save ----------
-  function saveNote() {
+  function saveNote(asWritten) {
     var words = noteBox.value;
+    if (SENS && asWritten !== true && !saving) {                                    // PRV-024, PRV-025, PRV-055
+      var found = PV.find(words, S);
+      if (found.length) {
+        var old = doc.getElementById('fk-check'); if (old) old.remove();
+        var q = el('div', { id: 'fk-check', style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
+        q.appendChild(el('div', null, 'This note may contain private details:'));
+        found.forEach(function (d) {
+          var line = el('div', { class: 'fk-small' }, d.text + ' ');
+          line.appendChild(el('button', { onclick: function () { session.removeDetail(d.text); line.remove(); } }, 'Remove'));
+          q.appendChild(line);
+        });
+        q.appendChild(el('button', { class: 'fk-on', onclick: function () {
+          PV.find(noteBox.value, S).forEach(function (d) { session.removeDetail(d.text); });
+          q.remove(); saveNote(true);
+        } }, 'Remove all and save'));
+        q.appendChild(el('button', { onclick: function () { q.remove(); saveNote(true); } }, 'Save as written'));
+        q.appendChild(el('button', { onclick: function () { q.remove(); } }, 'Keep editing'));
+        msg.parentNode.insertBefore(q, msg);
+        return;
+      }
+    }
     if (!words.trim() && !strokes.length && !session.chat.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
     if (saving) return;                                                             // SAV-002
     saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
@@ -431,6 +640,12 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       waypoint: session.waypoint, chat: session.chat, status: 'waiting', reply: '', fixedIn: '',
       history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
     };
+    for (var ri = 0; ri < (session.removals || 0); ri++) note.history.push({ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'removed a private detail' }); // PRV-029, never the words
+    if (SENS) {                                                                       // PRV-031, PRV-053
+      var withheld = (c.result === 'withheld' ? 1 : 0) + (session.evidence && session.evidence.leftOut ? parseInt(session.evidence.leftOut, 10) : 0);
+      var hid = JSON.stringify(note.waypoint).split('[hidden]').length - 1;
+      note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
+    }
     note[host.evidenceField || 'state'] = session.evidence;
     withTimeout(platform.store.save(note), 15000).then(function () {
       clearDraft();
@@ -566,7 +781,11 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       return zipBuild(files);
     });
   }
-  function saveZip(name, out, notes) {                                              // HND-002, HND-005, HND-006, HND-015
+  function saveZip(name, out, notes, confirmed) {                                   // HND-002, HND-005, HND-006, HND-015
+    if (SENS && !confirmed) {                                                        // PRV-034
+      ask(out.parentNode || panel, 'This file may hold health, money or case details. Keep it somewhere private.', 'Export', 'Cancel').then(function (y) { if (y) saveZip(name, out, notes, true); });
+      return;
+    }
     buildZip(notes).then(function (bytes) { return platform.saveFile(name, new Blob([bytes], { type: 'application/zip' })); }).then(function (m) {
       out.textContent = m || ('Exported "' + name + '".');
     }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; });
@@ -748,6 +967,9 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   }
   function start() {
     if (!host) { mode = 'hidden (no app connection)'; kitError('no app connection'); return; }
+    if (SENS && (!PV || !(PRIV.screens || []).length || !(PRIV.safeAreas || []).length)) {         // PRV-004
+      mode = 'hidden (privacy settings missing)'; kitError('', 'Privacy settings missing'); return;
+    }
     try { if (host.attach) host.attach(); } catch (e) { kitError('attach: ' + e.message); }
     tryPlatforms(0).catch(function (err) { kitError('start: ' + (err && err.message)); mode = 'hidden (could not start)'; });
   }
@@ -1018,6 +1240,46 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   'use strict';
   if (!global.FeedbackKit) return;
   var S = global.FeedbackKitSettings || {};
+  // Grey boxes over what mustn't be drawn, placed in the copy of the page the picture is made from,
+  // so the real page is never touched (GEN-006). Every app: password fields (PRV-002). A sensitive
+  // app: everything outside a safe area that shows text, a picture, a chart or a drawing surface
+  // (PRV-014), and every text box even inside a safe area (PRV-060). Boxes at least 60 by 16 px
+  // say "Private" (PRV-059). Any failure withholds the picture (PRV-016, PRV-070).
+  var MEDIA = { IMG: 1, CANVAS: 1, SVG: 1, VIDEO: 1, IFRAME: 1, PICTURE: 1, OBJECT: 1, EMBED: 1 };
+  function isTextBox(e) {
+    if (e.tagName === 'TEXTAREA' || e.tagName === 'SELECT') return true;
+    if (e.tagName !== 'INPUT') return false;
+    return ['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'range', 'color', 'hidden'].indexOf((e.type || 'text').toLowerCase()) < 0;
+  }
+  function ownText(e) { for (var c = e.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && c.nodeValue.trim()) return true; return false; }
+  function coverClone(cdoc, sens, safe) {
+    var win = cdoc.defaultView, body = cdoc.body, targets = [];
+    var inSafe = function (e) { return safe.some(function (sel) { try { return !!e.closest(sel); } catch (x) { throw new Error('bad safe area ' + sel); } }); };
+    Array.prototype.forEach.call(body.querySelectorAll('*'), function (e) {
+      if (e.closest('#fk-btn, #fk-panel')) return;
+      var tag = e.tagName.toUpperCase();
+      if (tag === 'INPUT' && (e.type || '').toLowerCase() === 'password') { targets.push(e); return; }
+      if (!sens) return;
+      if (isTextBox(e)) { targets.push(e); return; }
+      if (inSafe(e)) return;
+      if (MEDIA[tag] || ownText(e)) targets.push(e);
+    });
+    var style = cdoc.createElement('style');
+    style.textContent = '[data-fk-covered],[data-fk-covered] *{visibility:hidden!important}';
+    cdoc.head.appendChild(style);
+    var boxes = targets.map(function (e) {
+      var r = e.getBoundingClientRect();
+      e.setAttribute('data-fk-covered', '');
+      var b = cdoc.createElement('div'), big = r.width >= 60 && r.height >= 16;
+      b.style.cssText = 'position:absolute;z-index:2147483647;background:#9a9a9a;color:#fff;font:12px sans-serif;display:flex;align-items:center;justify-content:center;border-radius:3px;' +
+        'left:' + (r.left + win.scrollX) + 'px;top:' + (r.top + win.scrollY) + 'px;width:' + r.width + 'px;height:' + r.height + 'px';
+      if (big) b.textContent = 'Private';
+      return b;
+    });
+    boxes.forEach(function (b) { body.appendChild(b); });
+    return boxes.length;
+  }
+
   global.FeedbackKit.setHost({
     kind: 'page',
     evidenceField: 'state',
@@ -1036,8 +1298,10 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     },
     capture: function () {                                                          // ARC-002, CAP-002, CAP-004 to CAP-010
       var h2c = global.html2canvas;
+      var sens = S.sensitive === true, priv = S.privacy || {}, screens = priv.screens || [];
+      if (sens && screens.indexOf(this.screenName()) < 0) return Promise.resolve({ result: 'withheld', reason: 'screen not in the privacy survey', covered: 0 }); // PRV-016
       if (typeof h2c !== 'function') return Promise.resolve({ result: 'failed', reason: 'picture library not available' });
-      var skipped = [];
+      var skipped = [], covered = 0, coverFailed = false;
       if (document.querySelector('video')) skipped.push('video');
       if (document.querySelector('iframe')) skipped.push('embedded frames');
       var timer, timeout = new Promise(function (res, rej) { timer = setTimeout(function () { rej(new Error('took longer than 10 seconds')); }, 10000); });
@@ -1046,13 +1310,17 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         scale: Math.min(global.devicePixelRatio || 1, 2), logging: false, useCORS: false,
         backgroundColor: (function () { var b = global.getComputedStyle(document.body).backgroundColor, h = global.getComputedStyle(document.documentElement).backgroundColor; return /rgba\(0, 0, 0, 0\)|transparent/.test(b) ? (/rgba\(0, 0, 0, 0\)|transparent/.test(h) ? '#ffffff' : h) : b; })(),
         windowWidth: global.innerWidth, windowHeight: global.innerHeight,
-        ignoreElements: function (e) { return e.id === 'fk-btn' || e.id === 'fk-panel'; }
+        ignoreElements: function (e) { return e.id === 'fk-btn' || e.id === 'fk-panel'; },
+        onclone: function (cdoc) {                                                  // cover before anything is drawn (PRV-014)
+          try { covered = coverClone(cdoc, sens, priv.safeAreas || []); } catch (e) { coverFailed = true; }
+        }
       });
       return Promise.race([shot, timeout]).then(function (canvas) {
         clearTimeout(timer);
         var max = 4096, w = canvas.width, h = canvas.height, k = Math.min(1, max / w, max / h);
         if (k < 1) { var c2 = document.createElement('canvas'); c2.width = Math.round(w * k); c2.height = Math.round(h * k); c2.getContext('2d').drawImage(canvas, 0, 0, c2.width, c2.height); canvas = c2; }
-        return { picture: canvas.toDataURL('image/jpeg', 0.85), result: skipped.length ? 'known incomplete' : 'complete', skipped: skipped };
+        if (coverFailed) return { result: 'withheld', reason: 'covering failed', covered: 0 };   // PRV-016, PRV-070
+        return { picture: canvas.toDataURL('image/jpeg', 0.85), result: skipped.length ? 'known incomplete' : 'complete', skipped: skipped, covered: covered };
       }, function (err) { clearTimeout(timer); return { result: 'failed', reason: String(err && err.message || err) }; });
     },
     chatContext: function (session) {

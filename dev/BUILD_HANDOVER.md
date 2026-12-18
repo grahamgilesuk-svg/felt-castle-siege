@@ -1,7 +1,7 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.2 · matches save point S-28 and kit 0.3 plus the first privacy part (commit fa112ee)
+**Date:** 18 December 2026 · Handover v1.3 · matches save point S-29 and kit 0.3 with privacy
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
@@ -26,10 +26,11 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_browser_test.cjs        # 19 kit chec
 CHROMIUM_PATH=/path/to/chrome node dev/kit_claude_store_test.cjs   # 26 kit checks against a stand-in Claude page store
 CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit checks in the ordinary test app
 node dev/privacy_test.cjs                             # 22 private-detail checks with made-up details
+CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 22 "Private details kept out" checks in a made-up care record app
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 122 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 144 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
@@ -46,7 +47,7 @@ All 122 checks pass. Build the public game only from `src/` as `HANDOVER.md` des
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-1. Privacy (Phase B, PRV rules) built and tested (started: `dev/feedback-kit/privacy.js` finds private details, PRV-005 to PRV-013, PRV-057, PRV-058; next, wire it into the evidence, the picture, the owner's words and the chat box) in the ordinary test app with made-up private details ("Private details kept out", FIT-011). This must pass before the kit goes into any app holding health, money or case details.
+1. Privacy (Phase B): built and passing in a browser with a stand-in Claude page (`dev/kit_sensitive_test.cjs`, made-up care record app `dev/test-app/sensitive.html`). Still to do: the same check on the owner's iPhone or iPad in a real Claude page, then a fresh rule-by-rule check of the PRV rules against the code, before the kit goes into any app holding health, money or case details (FIT-011).
 2. Then the smaller features listed in review v1.0 item 7 (own screenshot, arrow tool, "What did you expect?", severity, hide button, clearing old notes, storage-full message, automatic release check).
 3. Then a connector for the next AI, after checking its current help (CON-013).
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.

@@ -31,3 +31,25 @@ printf '\n</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSett
 kit "$out" $K/host-page.js
 printf '</body>\n</html>\n' >> "$out"
 echo "Built $out"
+# Sensitive test app: made-up private details, used for the "Private details kept out" test (FIT-011)
+out=dev/test-app/test_app_sensitive_dev.html
+sed '/<\/body>/,$d' dev/test-app/sensitive.html > "$out"
+printf '<!-- html2canvas 1.4.1, MIT licence: see dev/feedback-kit/vendor/html2canvas-LICENSE.txt -->\n<script id="html2canvas">\n' >> "$out"; cat $K/vendor/html2canvas.min.js >> "$out"
+cat >> "$out" <<'SETTINGS'
+
+</script>
+<script id="feedback-kit-settings">
+window.FeedbackKitSettings = (function () {
+  var q = location.search, s = { developmentFlag: true, appName: "Care record test", appId: "care-record-test", allowWithoutIdentityCheck: true,
+    developerAIName: "Claude", appVersion: "1.0-dev", sensitive: !/plain=1/.test(q), screenNameSelector: "h1",
+    privacy: { screens: ["Care record"], safeAreas: ["header", "h1.fixed", ".label"],
+      safeState: { visits: "number", screen: { oneOf: ["record", "visit"] } },
+      safeErrors: ["Could not load the list"], privateWords: ["Ann Example"], privatePatterns: [] } };
+  if (/nosurvey=1/.test(q)) s.privacy.screens = [];          // test only: privacy settings missing (PRV-004)
+  return s;
+})();
+</script>
+SETTINGS
+kit "$out" $K/host-page.js
+printf '</body>\n</html>\n' >> "$out"
+echo "Built $out"
