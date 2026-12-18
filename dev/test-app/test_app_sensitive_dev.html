@@ -863,7 +863,8 @@ window.FeedbackKitSettings = (function () {
       if (hl.incomplete) view.appendChild(el('p', { class: 'fk-warn' }, 'Storage couldn\'t be read completely, so notes are not shown until it can be. Nothing has been removed.'));
       if (hl.withheld && hl.withheld.length) view.appendChild(el('p', { class: 'fk-warn' }, hl.withheld.length + (hl.withheld.length === 1 ? ' note is' : ' notes are') + ' hidden until its stored history checks out. Nothing has been removed.'));
       if (hl.moveProblem) view.appendChild(el('p', { class: 'fk-warn' }, hl.moveProblem));
-      if (hl.held && hl.held.length) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, hl.held.length + (hl.held.length === 1 ? ' change is' : ' changes are') + ' held for your review'));
+      var heldN = (hl.held || []).length + (hl.onDevice || []).length;                 // versions kept on this device count too (K03)
+      if (heldN) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, heldN + (heldN === 1 ? ' change is' : ' changes are') + ' held for your review'));
     }
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
@@ -1124,10 +1125,15 @@ window.FeedbackKitSettings = (function () {
     try { pack = checkRestore(u8); } catch (e) { return Promise.reject(new Error('This file can\'t be restored: ' + e.message + '. Nothing was changed.')); }
     return platform.store.list().then(function (have) {
       var ids = {}; have.forEach(function (n) { ids[n.id] = true; });
-      var added = 0, kept = 0, gone = 0, chain = Promise.resolve();
+      var added = 0, kept = 0, gone = 0, versions = 0, chain = Promise.resolve();
       pack.notes.forEach(function (r) {
         chain = chain.then(function () {
-          if (ids[r.id]) { kept++; return; }
+          if (ids[r.id]) {                                                            // already here: only versions still missing are added (K05)
+            kept++;
+            if (!r.__conflict || !platform.store.saveMissingVersions) return;
+            var rv = JSON.parse(JSON.stringify(r)); (rv.__conflict || []).forEach(function (c) { if (c.state) { delete c.state.pictureFile; } });
+            return platform.store.saveMissingVersions(rv).then(function (k) { versions += k; });
+          }
           return Promise.resolve(platform.store.isDeleted ? platform.store.isDeleted(r.id) : false).then(function (deleted) {
             if (deleted) { gone++; return; }
             var n = JSON.parse(JSON.stringify(r)), f = n.pictureFile; delete n.pictureFile; delete n.pictureId;
@@ -1140,6 +1146,7 @@ window.FeedbackKitSettings = (function () {
       });
       return chain.then(function () {                                               // HND-012
         return 'Restored ' + added + ' notes. ' + kept + ' were already here and were left as they are.' +
+          (versions ? ' ' + versions + (versions === 1 ? ' missing version was' : ' missing versions were') + ' added to them.' : '') +
           (gone ? ' ' + gone + ' had been deleted, so weren\'t brought back.' : '');
       });
     });
@@ -1816,9 +1823,14 @@ window.FeedbackKitSettings = (function () {
     function saveOne(note) {
       var st = stateOf(note);
       return read().then(function (stt) {
-        if (!stt.complete) throw err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device');
         var v = stt.notes[note.id];
-        if (v && v.deleted) throw err('deleted', 'this note was deleted');
+        // R1: whatever happens next, this version is kept on the device first (K04)
+        if (!stt.complete || (v && v.deleted)) {
+          return prepareOnce(note.id, st, function () { return engine.createNote(st, note.id); }, true).then(function (entry) {
+            if (!stt.complete) { entry.status = 'waiting'; keep(entry); throw err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device'); }
+            entry.status = 'held: note deleted'; keep(entry); throw err('deleted', 'this note was deleted; this version is kept on this device for review');
+          });
+        }
         if (v && v.changes > 0) {
           var want = content(st);                              // compared only with versions the owner could see (J20)
           return visibleContents(v).then(function (have) {
@@ -1876,9 +1888,9 @@ window.FeedbackKitSettings = (function () {
         var closing = (v && v.deleted) ? Promise.resolve() : engine.deleteNote({ id: note.id, known: note.__seen || [] });
         return closing.then(function () {
           if (!mine) return;
-          var want = content(mine);                              // only the exact waiting copy the owner saw is discarded
+          // Deleting destroys nothing (S-38): the copy that only waited here is kept, marked, and listed for review (K02).
           return Promise.all(outboxAll().filter(function (e) { return e.note === note.id && e.change; }).map(function (e) {
-            return RL.unseal(e.change.name || '', e.change.text).then(function (u) { if (u.ok && content(u.body.state) === want) drop(e); });
+            e.status = 'held: deleted by you before it was saved'; keep(e);
           }));
         }).then(function () { return { outcome: 'deleted', held: v ? (v.held || []).length : 0 }; });
       }).catch(function (e) { throw mapErr(e); });
@@ -1899,8 +1911,14 @@ window.FeedbackKitSettings = (function () {
       });
     }
 
+    function saveMissingVersions(note) {
+      var versions = (note.__conflict || []).map(function (c) { var s = JSON.parse(JSON.stringify(c.state)); s.id = note.id; return s; });
+      var added = 0;
+      return versions.reduce(function (c, s) { return c.then(function () { return saveOne(s).then(function (r) { if (r && r.outcome !== 'already saved') added++; }); }); }, Promise.resolve())
+        .then(function () { return added; });
+    }
     return {
-      list: list, save: save, change: change, remove: remove, keepVersion: keepVersion,
+      list: list, save: save, saveMissingVersions: saveMissingVersions, change: change, remove: remove, keepVersion: keepVersion,
       isDeleted: function (id) { return read().then(function (st) { return !!(st.notes[id] && st.notes[id].deleted); }); },
       temporary: isTemporary, retryPictures: retryPictures,
       pictureUrl: function (note) { return note.picture || ''; },

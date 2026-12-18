@@ -673,7 +673,8 @@
       if (hl.incomplete) view.appendChild(el('p', { class: 'fk-warn' }, 'Storage couldn\'t be read completely, so notes are not shown until it can be. Nothing has been removed.'));
       if (hl.withheld && hl.withheld.length) view.appendChild(el('p', { class: 'fk-warn' }, hl.withheld.length + (hl.withheld.length === 1 ? ' note is' : ' notes are') + ' hidden until its stored history checks out. Nothing has been removed.'));
       if (hl.moveProblem) view.appendChild(el('p', { class: 'fk-warn' }, hl.moveProblem));
-      if (hl.held && hl.held.length) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, hl.held.length + (hl.held.length === 1 ? ' change is' : ' changes are') + ' held for your review'));
+      var heldN = (hl.held || []).length + (hl.onDevice || []).length;                 // versions kept on this device count too (K03)
+      if (heldN) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, heldN + (heldN === 1 ? ' change is' : ' changes are') + ' held for your review'));
     }
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
@@ -934,10 +935,15 @@
     try { pack = checkRestore(u8); } catch (e) { return Promise.reject(new Error('This file can\'t be restored: ' + e.message + '. Nothing was changed.')); }
     return platform.store.list().then(function (have) {
       var ids = {}; have.forEach(function (n) { ids[n.id] = true; });
-      var added = 0, kept = 0, gone = 0, chain = Promise.resolve();
+      var added = 0, kept = 0, gone = 0, versions = 0, chain = Promise.resolve();
       pack.notes.forEach(function (r) {
         chain = chain.then(function () {
-          if (ids[r.id]) { kept++; return; }
+          if (ids[r.id]) {                                                            // already here: only versions still missing are added (K05)
+            kept++;
+            if (!r.__conflict || !platform.store.saveMissingVersions) return;
+            var rv = JSON.parse(JSON.stringify(r)); (rv.__conflict || []).forEach(function (c) { if (c.state) { delete c.state.pictureFile; } });
+            return platform.store.saveMissingVersions(rv).then(function (k) { versions += k; });
+          }
           return Promise.resolve(platform.store.isDeleted ? platform.store.isDeleted(r.id) : false).then(function (deleted) {
             if (deleted) { gone++; return; }
             var n = JSON.parse(JSON.stringify(r)), f = n.pictureFile; delete n.pictureFile; delete n.pictureId;
@@ -950,6 +956,7 @@
       });
       return chain.then(function () {                                               // HND-012
         return 'Restored ' + added + ' notes. ' + kept + ' were already here and were left as they are.' +
+          (versions ? ' ' + versions + (versions === 1 ? ' missing version was' : ' missing versions were') + ' added to them.' : '') +
           (gone ? ' ' + gone + ' had been deleted, so weren\'t brought back.' : '');
       });
     });

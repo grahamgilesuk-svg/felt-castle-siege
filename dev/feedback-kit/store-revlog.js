@@ -172,9 +172,14 @@
     function saveOne(note) {
       var st = stateOf(note);
       return read().then(function (stt) {
-        if (!stt.complete) throw err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device');
         var v = stt.notes[note.id];
-        if (v && v.deleted) throw err('deleted', 'this note was deleted');
+        // R1: whatever happens next, this version is kept on the device first (K04)
+        if (!stt.complete || (v && v.deleted)) {
+          return prepareOnce(note.id, st, function () { return engine.createNote(st, note.id); }, true).then(function (entry) {
+            if (!stt.complete) { entry.status = 'waiting'; keep(entry); throw err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device'); }
+            entry.status = 'held: note deleted'; keep(entry); throw err('deleted', 'this note was deleted; this version is kept on this device for review');
+          });
+        }
         if (v && v.changes > 0) {
           var want = content(st);                              // compared only with versions the owner could see (J20)
           return visibleContents(v).then(function (have) {
@@ -232,9 +237,9 @@
         var closing = (v && v.deleted) ? Promise.resolve() : engine.deleteNote({ id: note.id, known: note.__seen || [] });
         return closing.then(function () {
           if (!mine) return;
-          var want = content(mine);                              // only the exact waiting copy the owner saw is discarded
+          // Deleting destroys nothing (S-38): the copy that only waited here is kept, marked, and listed for review (K02).
           return Promise.all(outboxAll().filter(function (e) { return e.note === note.id && e.change; }).map(function (e) {
-            return RL.unseal(e.change.name || '', e.change.text).then(function (u) { if (u.ok && content(u.body.state) === want) drop(e); });
+            e.status = 'held: deleted by you before it was saved'; keep(e);
           }));
         }).then(function () { return { outcome: 'deleted', held: v ? (v.held || []).length : 0 }; });
       }).catch(function (e) { throw mapErr(e); });
@@ -255,8 +260,14 @@
       });
     }
 
+    function saveMissingVersions(note) {
+      var versions = (note.__conflict || []).map(function (c) { var s = JSON.parse(JSON.stringify(c.state)); s.id = note.id; return s; });
+      var added = 0;
+      return versions.reduce(function (c, s) { return c.then(function () { return saveOne(s).then(function (r) { if (r && r.outcome !== 'already saved') added++; }); }); }, Promise.resolve())
+        .then(function () { return added; });
+    }
     return {
-      list: list, save: save, change: change, remove: remove, keepVersion: keepVersion,
+      list: list, save: save, saveMissingVersions: saveMissingVersions, change: change, remove: remove, keepVersion: keepVersion,
       isDeleted: function (id) { return read().then(function (st) { return !!(st.notes[id] && st.notes[id].deleted); }); },
       temporary: isTemporary, retryPictures: retryPictures,
       pictureUrl: function (note) { return note.picture || ''; },
