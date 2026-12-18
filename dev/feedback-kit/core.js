@@ -124,16 +124,26 @@
   }
 
   // ---------- local queue: notes waiting to save (SAV-004, SAV-012, SAV-018, GEN-015, PRV-033, PRV-076) ----------
-  var QKEY = 'feedbackkit-queue-' + (S.appId || 'app'), QMAX = 20;
-  function queueAll() { try { var q = JSON.parse(global.localStorage.getItem(QKEY) || '[]'); return q.filter(function (e) { return e && e.appId === (S.appId || 'app') && e.note; }); } catch (e) { return []; } }
-  function queueWrite(q) { try { global.localStorage.setItem(QKEY, JSON.stringify(q)); return true; } catch (e) { return false; } }
-  function queuePut(note) {
-    var q = queueAll().filter(function (e) { return e.note.id !== note.id; });
-    if (q.length >= QMAX) return false;                                           // refuse rather than discard (GEN-015)
-    q.push({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note });
-    return queueWrite(q);
+  // One stored item per note, so two open copies of the app can't overwrite each other's queue (R-028 finding 25).
+  var QPRE = 'feedbackkit-q-' + (S.appId || 'app') + '-', QMAX = 20, SAVE_MS = S.saveTimeoutMs || 15000;
+  (function migrateQueue() {
+    try {
+      var oldKey = 'feedbackkit-queue-' + (S.appId || 'app'), q = JSON.parse(global.localStorage.getItem(oldKey) || 'null');
+      if (Array.isArray(q)) { q.forEach(function (e) { if (e && e.note && e.note.id) global.localStorage.setItem(QPRE + e.note.id, JSON.stringify(e)); }); global.localStorage.removeItem(oldKey); }
+    } catch (e) {}
+  })();
+  function queueAll() {
+    var out = [];
+    try { for (var i = 0; i < global.localStorage.length; i++) { var k = global.localStorage.key(i); if (k && k.indexOf(QPRE) === 0) { var e = JSON.parse(global.localStorage.getItem(k)); if (e && e.appId === (S.appId || 'app') && e.note) out.push(e); } } } catch (e) {}
+    return out;
   }
-  function queueDrop(id) { queueWrite(queueAll().filter(function (e) { return e.note.id !== id; })); }
+  function queuePut(note) {
+    var have = queueAll(), already = have.some(function (e) { return e.note.id === note.id; });
+    if (!already && have.length >= QMAX) return false;                               // refuse rather than discard (GEN-015)
+    try { global.localStorage.setItem(QPRE + note.id, JSON.stringify({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note })); return true; } catch (e) { return false; }
+  }
+  function queueMark(id, failed) { try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
+  function queueDrop(id) { try { global.localStorage.removeItem(QPRE + id); } catch (e) {} }
   function withTimeout(pr, ms) {
     var timer;
     return Promise.race([pr, new Promise(function (res, rej) { timer = setTimeout(function () { var e = new Error('no answer within ' + (ms / 1000) + ' seconds'); e.code = 'timeout'; rej(e); }, ms); })])
@@ -144,16 +154,21 @@
   function retryQueue() {                                                         // every 30 s and at start (SAV-012), silently (SAV-023)
     if (!platform || retrying) return Promise.resolve();
     retrying = true;
-    var q = queueAll();
-    var chain = q.reduce(function (c, e) {
-      return c.then(function () {
-        return withTimeout(platform.store.save(e.note), 15000).then(function () { queueDrop(e.note.id); }, function (err) {
-          if (err && err.code === 'deleted') queueDrop(e.note.id);                    // SAV-019
+    var work = function () {
+      return queueAll().filter(function (e) { return !e.failed; }).reduce(function (c, e) {
+        return c.then(function () {
+          // A retry goes through the store's guarded save, which never replaces a copy already
+          // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
+          return withTimeout(platform.store.save(e.note), SAVE_MS).then(function () { queueDrop(e.note.id); }, function (err) {
+            if (err && err.code === 'deleted') queueDrop(e.note.id);                  // SAV-019
+            else if (!isTemporary(err)) queueMark(e.note.id, (err && (err.code || err.message)) || 'refused');   // stop retrying a permanent refusal
+          });
         });
-      });
-    }, Promise.resolve());
-    return chain.then(function () { return platform.store.retryPictures ? platform.store.retryPictures().catch(function () {}) : null; })
-      .then(function () { retrying = false; updateBadge(); }, function () { retrying = false; });
+      }, Promise.resolve()).then(function () { return platform.store.retryPictures ? platform.store.retryPictures().catch(function () {}) : null; });
+    };
+    var L = global.navigator && global.navigator.locks;                           // one retrying window at a time
+    var run = L && L.request ? L.request('feedbackkit-retry-' + (S.appId || 'app'), { ifAvailable: true }, function (lock) { return lock ? work() : null; }) : work();
+    return Promise.resolve(run).then(function () { retrying = false; updateBadge(); }, function () { retrying = false; });
   }
 
   // ---------- rolling context (CTX-003) ----------
@@ -572,7 +587,7 @@
       note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
     }
     note[host.evidenceField || 'state'] = session.evidence;
-    withTimeout(platform.store.save(note), 15000).then(function () {
+    withTimeout(platform.store.save(note), SAVE_MS).then(function () {
       clearDraft();
       msg.textContent = 'Saved';                                                      // SAV-005
       setTimeout(function () { closeKit(); }, 1000);
@@ -591,15 +606,17 @@
       }
       saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
       if (err && err.code === 'quota_exceeded') { msg.textContent = 'Storage is full. To make room, delete old notes. You can export them first to keep a copy.'; return; } // SAV-020
-      msg.textContent = 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
+      msg.textContent = (err && err.code === 'unguarded')
+        ? 'Notes can\'t be saved safely in this copy: its storage can\'t stop one save overwriting another, so nothing was saved. Your words are kept here; copy them somewhere else before closing.'
+        : 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
     });
   }
 
   // ---------- F7 / F8 saved notes, export, delete ----------
   function withQueued(list) {                                                     // notes still waiting to save show too
     var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
-    var q = queueAll().filter(function (e) { return !ids[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; return c; });
-    return q.concat(list);
+    var q = queueAll().filter(function (e) { return !ids[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed) c.__failed = e.failed; return c; });
+    return q.concat(list).sort(function (x, y) { return x.created < y.created ? 1 : -1; });            // LOOP-001: one list, newest first
   }
   function showSaved(message) {
     if (typeof message !== 'string') message = '';                                    // a button press passes an event, not a message
@@ -620,7 +637,7 @@
       var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
       var summary = el('button', { class: 'fk-open', 'data-note': n.id, style: 'flex:1;text-align:left;border:none;background:none', onclick: function () { renderNote(view, n, out); } },
-        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? ' · Waiting to save' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
+        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? (n.__failed ? ' · Couldn\'t save: ' + n.__failed : ' · Waiting to save') : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
       row.appendChild(summary);
       view.appendChild(row);
     });
@@ -634,7 +651,7 @@
       ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
         if (!y) return;
         var done = 0;
-        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; }, function () {}); }); }, Promise.resolve()).then(function () {
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
           updateBadge(); view.remove();
           showSaved(done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.');   // SAV-021
         });
@@ -801,8 +818,10 @@
     acts.appendChild(el('button', { onclick: function () {
       ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
         if (!y) return;
-        queueDrop(n.id);                                                            // SAV-013: the queued copy too
-        (n.__queued ? (platform.store.remove(n).catch(function () {})) : platform.store.remove(n)).then(function () { updateBadge(); view.remove(); showSaved(); });
+        platform.store.remove(n).then(function () { queueDrop(n.id); updateBadge(); view.remove(); showSaved('Deleted.'); }, function (err) {   // SAV-013: confirmed before the queued copy goes
+          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved('The note was deleted, but ' + err.message.replace(/^the note was deleted but /, '') + '.'); return; }
+          out.textContent = 'This note couldn\'t be deleted (' + (err && (err.code || err.message)) + '). Nothing was removed; please try again.';
+        });
       });
     } }, 'Delete'));
     full.appendChild(acts); full.appendChild(out);

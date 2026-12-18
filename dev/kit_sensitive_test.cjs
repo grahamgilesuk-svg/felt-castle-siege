@@ -10,7 +10,7 @@ const SECRETS = ['ann example', '943 476 5919', '9434765919', 'ab1 2cd', '07700 
 const mock = `(() => {
   const docs = new Map(), blobs = new Map(); let n = 0;
   const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
-  const db = { doc: (p) => ({ set: async (v) => { docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+  const db = { doc: (p) => ({ acquire: async (o) => { const L = (window.__leases = window.__leases || new Map()); const cur = L.get(p); if (window.__leaseRefuse || (cur && cur.holder !== o.holder && cur.until > Date.now())) return { acquired: false }; L.set(p, { holder: o.holder, until: Date.now() + o.ttlMs }); return { acquired: true }; }, set: async (v) => { docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
     collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) }) };
   const assets = { upload: async (b) => { const id = 'a' + (++n); blobs.set(id, b); return { id }; }, delete: async (id) => ({ deleted: blobs.delete(id) }), list: async () => ({ usage: { bytes: 1, maxBytes: 1048576 } }) };
   const sample = async (msgs, opts) => { window.__sent = JSON.stringify(msgs); const t = 'I can see the record for Ann Example on 943 476 5919.'; opts.onText && opts.onText({ text: t }); return { text: t }; };
@@ -61,7 +61,7 @@ const COUNT = `(() => { const c = document.querySelector('#fk-pic canvas'); if (
     n.waypoint.heading = 'Visit notes for Ann Example'; n.waypoint.errors.push({ time: 'x', message: 'Could not load readings for Ann Example' });
     n.state = { status: 'supplied', report: { visits: 3, patient: 'Ann Example', nhs: '9434765919' } };
     n.chat = [{ who: 'Claude', text: 'Ann Example is on 943 476 5919.', time: 'x' }];
-    localStorage.setItem('feedbackkit-notes-care-record-test', JSON.stringify([n]));
+    localStorage.setItem('feedbackkit-note-care-record-test-' + n.id, JSON.stringify(n));
     return Array.from(await FeedbackKit.exportZip());
   });
   await p.close();

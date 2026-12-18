@@ -76,7 +76,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const rt = await page.evaluate(async (b64) => {
     const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
     const before = JSON.stringify((await FeedbackKit.notes()).map(n => [n.id, n.note, n.picture.length]));
-    localStorage.setItem('feedbackkit-notes-felt-castle-siege', '[]');
+    Object.keys(localStorage).filter(k => k.startsWith('feedbackkit-note-felt-castle-siege-')).forEach(k => localStorage.removeItem(k));
     const m1 = await FeedbackKit.restoreZip(u8);
     const after = await FeedbackKit.notes();
     const same = JSON.stringify(after.map(n => [n.id, n.note, n.picture.length])) === before;

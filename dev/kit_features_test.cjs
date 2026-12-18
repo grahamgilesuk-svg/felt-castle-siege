@@ -6,7 +6,7 @@
 const fs = require('fs'), path = require('path'), os = require('os');
 let chromium; try { ({ chromium } = require('playwright')); } catch (e) { ({ chromium } = require('playwright-core')); }
 const url = 'file://' + path.join(__dirname, 'felt_castle_siege_dev.html');
-const KEY = 'feedbackkit-notes-felt-castle-siege';
+const KEY = 'feedbackkit-note-felt-castle-siege-';
 (async () => {
   const b = await chromium.launch({ executablePath: (process.env.CHROMIUM_PATH || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)) });
   let fails = 0; const ok = (n, c, x) => { console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? ' — ' + x : '')); if (!c) fails++; };
@@ -69,10 +69,10 @@ const KEY = 'feedbackkit-notes-felt-castle-siege';
 
   // Clearing finished notes older than 90 days, never automatically (SAV-009, SAV-016, SAV-021).
   await p.evaluate((k) => {
-    const l = JSON.parse(localStorage.getItem(k)); const old = JSON.parse(JSON.stringify(l[0]));
+    const first = Object.keys(localStorage).find(x => x.startsWith(k)); const old = JSON.parse(localStorage.getItem(first));
     old.id = 'nold000000001'; old.status = 'done'; old.note = 'An old finished note';
     old.history = [{ date: '2026-01-02T10:00:00+00:00', who: 'Owner', field: 'status', action: 'changed', previous: 'fixed in development', new: 'done' }];
-    l.push(old); localStorage.setItem(k, JSON.stringify(l));
+    localStorage.setItem(k + old.id, JSON.stringify(old));
   }, KEY);
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
   ok('Opening Saved notes shows no stray message', !/\[object/.test(await p.textContent('#fk-saved')));
@@ -84,7 +84,7 @@ const KEY = 'feedbackkit-notes-felt-castle-siege';
   await p.click('#fk-saved button:text-is("Back")'); await p.click('#fk-box > button:has-text("Close")');
 
   // Storage full (SAV-020).
-  await p.evaluate((k) => { const real = Storage.prototype.setItem; Storage.prototype.setItem = function (key, v) { if (key === k) throw new DOMException('full', 'QuotaExceededError'); return real.call(this, key, v); }; }, KEY);
+  await p.evaluate((k) => { const real = Storage.prototype.setItem; Storage.prototype.setItem = function (key, v) { if (key.startsWith(k)) throw new DOMException('full', 'QuotaExceededError'); return real.call(this, key, v); }; }, KEY);
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
   await p.fill('#fk-note', 'This one will not fit.');
   await p.click('#fk-box > button:has-text("Save note")'); await p.waitForTimeout(400);

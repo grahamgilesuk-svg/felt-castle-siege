@@ -6,7 +6,7 @@ const mock = (owner) => `
   const flags = { failSet: false, failUpload: false, leases: 0 };
   const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
   const db = {
-    doc: (p) => ({ acquire: async () => { flags.leases++; return { acquired: true }; }, set: async (v) => { if (flags.failSet) throw { code: 'unavailable', message: 'offline' }; JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+    doc: (p) => ({ acquire: async (o) => { flags.leases++; const L = (window.__leases = window.__leases || new Map()); const cur = L.get(p); if (flags.refuseLease || (cur && cur.holder !== o.holder && cur.until > Date.now())) return { acquired: false }; L.set(p, { holder: o.holder, until: Date.now() + o.ttlMs }); return { acquired: true }; }, set: async (v) => { if (flags.failSet) throw { code: 'unavailable', message: 'offline' }; JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
     collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) })
   };
   const assets = { upload: async (b) => { if (flags.failUpload) throw { code: 'unavailable', message: 'offline' }; const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id, sizeBytes: b.size, contentType: b.type }; },
@@ -111,7 +111,7 @@ const mock = (owner) => `
   await p.click('#fk-note-view button:text-is("Delete")'); await p.click('button:text-is("Delete") >> nth=-1'); await p.waitForTimeout(400);
   const res = await p.evaluate(async (id) => {
     const stale = { appId: 'felt-castle-siege', queued: 'x', note: { format: '1', id, revision: 1, created: '2026-12-18T00:00:00+00:00', note: 'stale copy', waypoint: { screen: 'x' }, status: 'waiting', history: [] } };
-    localStorage.setItem('feedbackkit-queue-felt-castle-siege', JSON.stringify([stale]));
+    localStorage.setItem('feedbackkit-q-felt-castle-siege-' + id, JSON.stringify(stale));
     await FeedbackKit.retryNow();
     return { marker: __mock.docs.has('devnotes/del-' + id), back: __mock.docs.has('devnotes/' + id), queued: FeedbackKit.queued().length, listed: (await FeedbackKit.notes()).some(n => n.id === id) };
   }, pp.id);
