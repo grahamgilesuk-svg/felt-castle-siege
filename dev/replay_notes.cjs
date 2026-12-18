@@ -14,9 +14,12 @@ const C = ctx.FeltSiegeCore, DT = C.Defaults.fixedDt;
 function replay(game) {
   const w = new C.SiegeWorld(); w.reset(game.checkpoint.level);
   const events = [];
+  // Run exactly the number of calculation steps the game ran. The game's frame loop finishes the
+  // steps of the current frame even after a round ends, so stepping through world.step(), which
+  // stops at the end of a round, would stop up to a few steps early.
   for (let s = 0; s < game.frozenStep; s++) {
     for (const l of game.launches) if (l.step === s) w.launch(l.pull);
-    w.step(DT);
+    w.clock.advance(DT, w.fixedStep, w);
     for (const e of w.drain()) events.push(s + ': ' + e.type + (e.id ? ' ' + e.id : ''));
   }
   return { snap: w.snapshot(), events };

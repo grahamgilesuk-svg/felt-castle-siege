@@ -36,6 +36,7 @@
     minFlightTime: 1,
     settleTime: 1,
     restSpeed: 20,
+    endSettle: 2.5,
     maxFrame: 0.1,
     scorePerBlock: 200,
     scoreCrown: 1000,
@@ -523,6 +524,7 @@
     this.simTime = 0;
     this.crownScored = false;
     this.explosionCount = 0;
+    this.settleLeft = 0;
     this.damagePairs = Object.create(null);
     this.pendingDamage = Object.create(null);
     this.events = [];
@@ -537,11 +539,12 @@
     return this.state === 'WON' || this.state === 'LOST';
   };
   SiegeWorld.prototype.step = function (dtSeconds) {
-    if (this.isTerminal()) return;
+    if (this.isTerminal() && !(this.settleLeft > 0)) return;
     if (typeof dtSeconds !== 'number' || !isFinite(dtSeconds) || dtSeconds <= 0) return;
     this.clock.advance(dtSeconds, this.fixedStep, this);
   };
   SiegeWorld.prototype.fixedStep = function (dt) {
+    if (this.isTerminal()) { this.settleStep(dt); return; }
     this.simTime += dt;
     var flying = this.state === 'FLYING';
     if (flying) this.flightTime += dt;
@@ -561,6 +564,21 @@
       this.checkCrownDisplacement();
       if (this.state === 'FLYING') this.checkShotResolution(dt);
     }
+  };
+  // After a round ends, the pieces keep moving and settle for endSettle seconds so nothing freezes
+  // in mid-air (the owner's live test, 18 Dec 2026). No damage, score or state changes happen.
+  SiegeWorld.prototype.settleStep = function (dt) {
+    if (!(this.settleLeft > 0)) return;
+    this.settleLeft -= dt;
+    this.simTime += dt;
+    var bodies = this.bodies;
+    for (var i = 0; i < bodies.length; i++) {
+      var body = bodies[i];
+      if (!body.alive) continue;
+      this.integrator.integrate(body, dt);
+      this.integrator.ground(body, World.groundY);
+    }
+    this.resolvePairs(true);
   };
   SiegeWorld.prototype.detectDamage = function (flying) {
     this.pendingDamage = Object.create(null);
@@ -722,6 +740,7 @@
   SiegeWorld.prototype.winRound = function () {
     if (this.isTerminal()) return;
     this.state = 'WON';
+    this.settleLeft = this.config.endSettle;
     this.score += this.config.scoreUnusedShot * this.shots;
     this.emit({
       type: 'win',
@@ -733,6 +752,7 @@
   SiegeWorld.prototype.loseRound = function () {
     if (this.isTerminal()) return;
     this.state = 'LOST';
+    this.settleLeft = this.config.endSettle;
     this.emit({ type: 'lose', level: this.level, score: this.score });
   };
   SiegeWorld.prototype.checkShotResolution = function (dt) {

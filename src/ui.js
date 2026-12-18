@@ -61,7 +61,9 @@
     cam: { x: 0, y: 0, s: 1 },
     camSettled: false,
     camReturn: null,
-    camWasFlying: false
+    camWasFlying: false,
+    fade: null,
+    reload: 0
   };
 
   var rngSeed = 987654321;
@@ -202,7 +204,7 @@
     on(els.resultNext, 'click', onNextLevel);
     on(els.resultReplay, 'click', function () {
       closeResult();
-      loadLevel(world.level);
+      restartWithFade(world.level);
     });
     on(els.resultClose, 'click', closeResult);
     on(doc, 'visibilitychange', onVisibilityChange);
@@ -380,14 +382,34 @@
     updateHUD();
   }
 
+  // Starting a round again fades out and back in instead of cutting (the owner's live test,
+  // 18 Dec 2026: "Reset is too quick"; games such as Angry Birds dim the level, then fade).
+  var FADE_OUT = 0.25, FADE_IN = 0.35;
+  function restartWithFade(index, after) {
+    if (ui.fade) return;
+    if (ui.reducedMotion) { loadLevel(index); if (after) after(); return; }
+    ui.fade = { phase: 'out', t: 0, index: index, after: after || null };
+  }
+  function updateFade(dt) {
+    var f = ui.fade;
+    if (!f) return;
+    f.t += dt;
+    if (f.phase === 'out' && f.t >= FADE_OUT) {
+      loadLevel(f.index);
+      if (f.after) f.after();
+      f.phase = 'in'; f.t = 0;
+    } else if (f.phase === 'in' && f.t >= FADE_IN) {
+      ui.fade = null;
+    }
+  }
+
   function onNextLevel() {
     var next = world.level + 1;
     closeResult();
     if (next < Core.Levels.length && next <= ui.unlocked) {
-      loadLevel(next);
-      persistState();
+      restartWithFade(next, persistState);
     } else {
-      loadLevel(world.level);
+      restartWithFade(world.level);
     }
   }
 
@@ -574,7 +596,7 @@
 
   function onPointerDown(e) {
     if (roundOverActive() && !ui.paused) {
-      loadLevel(world.level);
+      restartWithFade(world.level);
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
@@ -620,7 +642,7 @@
     var step = e.shiftKey ? 5 : 1;
     var handled = true;
     if (roundOverActive() && (key === ' ' || key === 'Spacebar' || key === 'Enter')) {
-      loadLevel(world.level);
+      restartWithFade(world.level);
     } else if (key === 'ArrowUp') setAngle(ui.angle + step);
     else if (key === 'ArrowDown') setAngle(ui.angle - step);
     else if (key === 'ArrowLeft') setPower(ui.power - step);
@@ -801,6 +823,7 @@
     if (ui.armSwing > 0) ui.armSwing = Math.max(0, ui.armSwing - dt * 2.4);
     if (ui.bandSnap > 0) ui.bandSnap = Math.max(0, ui.bandSnap - dt * 4);
     if (ui.flash > 0) ui.flash = Math.max(0, ui.flash - dt * 3);
+    if (ui.reload > 0) ui.reload = Math.max(0, ui.reload - dt * 2);
     if (ui.banner) {
       ui.banner.age += dt;
       if (ui.banner.age > 2.4) ui.banner = null;
@@ -1401,7 +1424,16 @@
       ctx.lineTo(boulderX + 6, boulderY + 4);
       ctx.stroke();
       ctx.lineCap = 'butt';
-      drawBoulder(ctx, boulderX, boulderY, proj.radius);
+      // The next boulder drops gently into the catapult over 0.5 s instead of appearing at once
+      // (the owner's live test, 18 Dec 2026: "the reset to the starting point ... is too brisk").
+      if (ui.reload > 0) {
+        var u = 1 - ui.reload, e2 = 1 - (1 - u) * (1 - u);
+        ctx.globalAlpha = Math.min(1, u * 2);
+        drawBoulder(ctx, boulderX, boulderY - 70 * (1 - e2), proj.radius);
+        ctx.globalAlpha = 1;
+      } else {
+        drawBoulder(ctx, boulderX, boulderY, proj.radius);
+      }
     } else if (proj.alive) {
       if (ui.bandSnap > 0) {
         ctx.strokeStyle = 'rgba(74, 58, 40, ' + (ui.bandSnap * 0.8).toFixed(2) + ')';
@@ -1483,6 +1515,14 @@
 
   function renderOverlays() {
     if (!ctx) return;
+    drawRoundOverlays();
+    if (ui.fade) {
+      var a = ui.fade.phase === 'out' ? ui.fade.t / FADE_OUT : 1 - ui.fade.t / FADE_IN;
+      ctx.fillStyle = 'rgba(40, 32, 20, ' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+      ctx.fillRect(0, 0, World.width, World.height);
+    }
+  }
+  function drawRoundOverlays() {
     if (ui.paused) {
       ctx.fillStyle = 'rgba(40, 32, 20, 0.45)';
       ctx.fillRect(0, 0, World.width, World.height);
@@ -1504,7 +1544,7 @@
       ctx.textAlign = 'left';
     }
 
-    if (roundOverActive() && !ui.paused) {
+    if (roundOverActive() && !ui.paused && !ui.fade) {
       ctx.fillStyle = 'rgba(61, 51, 39, 0.92)';
       rr(ctx, World.width / 2 - 210, World.height - 78, 420, 54, 12);
       ctx.fill();
@@ -1600,11 +1640,12 @@
         ui.flash = 1;
         playTone(70, 0.4, 'sawtooth', 0.09);
       } else if (e.type === 'ready') {
+        ui.reload = ui.reducedMotion ? 0 : 1;     // the next boulder drops into the catapult
         setStatus('Ready to aim.');
       } else if (e.type === 'win') {
         onWin(e);
       } else if (e.type === 'lose') {
-        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 1 };
+        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 2.6 };
         playTone(120, 0.3, 'triangle', 0.05);
       } else if (e.type === 'reset') {
         ui.particles.length = 0;
@@ -1614,6 +1655,7 @@
         ui.flash = 0;
         ui.armSwing = 0;
         ui.bandSnap = 0;
+        ui.reload = 0;
         ui.pendingResult = null;
         ui.banner = {
           text: 'Level ' + (e.level + 1) + ' \u00B7 ' + Core.Levels[e.level].name,
@@ -1636,7 +1678,7 @@
     var crown = world.crown;
     spawnConfetti(crown ? crown.x : World.width / 2, crown ? crown.y : 200);
     setStatus('Castle taken!');
-    ui.pendingResult = { won: true, score: e.score, age: 0, delay: 1.8 };
+    ui.pendingResult = { won: true, score: e.score, age: 0, delay: 2.6 };   // after the pieces settle
     playTone(660, 0.25, 'square', 0.06);
   }
 
@@ -1658,6 +1700,7 @@
       ui.trail.length = 0;
     }
     updateParticles(dt);
+    updateFade(dt);
     updateCamera(dt);
     render();
     renderOverlays();

@@ -142,18 +142,19 @@ check('round handling: three misses lose the attempt', () => {
   assert(world.state === 'LOST', 'expected LOST after three misses, saw ' + world.state);
 });
 
-check('round handling: win freezes simulation and score', () => {
+check('round handling: after a win, score and state stay fixed while pieces settle, then everything stops', () => {
   const world = freshWorld(0);
   assert(playToWin(world, 10, 80), 'did not win');
   const score = world.score;
-  const frozen = positions(world);
   advance(world, 3);
   assert(world.state === 'WON', 'state changed after win');
   assert(world.score === score, 'score changed after win');
-  assert(samePositions(frozen, positions(world), 0.001), 'bodies moved after win');
+  const settled = positions(world);
+  advance(world, 3);
+  assert(samePositions(settled, positions(world), 0.001), 'bodies still moving after the settle time');
 });
 
-check('round handling: loss freezes simulation', () => {
+check('round handling: after a loss, state stays fixed while pieces settle, then everything stops', () => {
   const world = freshWorld(0);
   for (let shot = 0; shot < 3; shot++) {
     launchAim(world, 80, 20);
@@ -161,10 +162,11 @@ check('round handling: loss freezes simulation', () => {
   }
   assert(world.state === 'LOST', 'expected LOST');
   const score = world.score;
-  const frozen = positions(world);
   advance(world, 3);
   assert(world.state === 'LOST' && world.score === score, 'state mutated after loss');
-  assert(samePositions(frozen, positions(world), 0.001), 'bodies moved after loss');
+  const settled = positions(world);
+  advance(world, 3);
+  assert(samePositions(settled, positions(world), 0.001), 'bodies still moving after the settle time');
 });
 
 check('round handling: reset clears attempt state', () => {

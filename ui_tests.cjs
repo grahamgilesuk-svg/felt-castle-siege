@@ -311,6 +311,7 @@ check('button launch, win dialog, focus, next level and score reset', () => {
   assert(saved.unlocked === 1, 'win did not unlock level 2 in storage');
   assert(saved.bests[0] === snap.score, 'best score not persisted');
   api.click('result-next');
+  api.frames(40);                                  // the next level fades in
   const after = api.FeltSiege.snapshot();
   assert(after.level === 1, 'next level not loaded');
   assert(after.score === 0 && after.shots === 3, 'attempt state not reset for next level');
@@ -436,6 +437,7 @@ check('closing the result dialog offers a clear way to continue', () => {
   assert(api.FeltSiege.snapshot().roundOver === true, 'prompt disappeared while idle');
   api.pointer('pointerdown', 7, 550, 300);
   api.pointer('pointerup', 7, 550, 300);
+  api.frames(40);                                  // the restart fades out and back in
   const after = api.FeltSiege.snapshot();
   assert(after.state === 'READY', 'tapping the scene did not restart (state ' + after.state + ')');
   assert(after.roundOver === false, 'round-over prompt not cleared on restart');
