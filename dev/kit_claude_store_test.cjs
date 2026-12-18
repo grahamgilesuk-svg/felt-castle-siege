@@ -1,0 +1,51 @@
+// Runs the dev build with a stand-in for Claude's page store, assets, downloads and owner check.
+const { chromium } = require('playwright');
+const mock = (owner) => `
+(() => {
+  const docs = new Map(), blobs = new Map(); let n = 0;
+  const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
+  const db = {
+    doc: (p) => ({ set: async (v) => { JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+    collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) })
+  };
+  const assets = { upload: async (b) => { const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id, sizeBytes: b.size, contentType: b.type }; },
+    delete: async (id) => ({ deleted: blobs.delete(id) }), list: async () => ({ assets: [], usage: { bytes: [...blobs.values()].reduce((s, b) => s + b.size, 0), maxBytes: 100 * 1048576, files: blobs.size, maxFiles: 1000 } }) };
+  const saved = [];
+  const downloads = { save: async (r) => { saved.push(r); return { status: 'saved' }; } };
+  const user = { isOwner: async () => ${owner} };
+  window.__mock = { docs, blobs, saved };
+  window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user }[name] || null), 50)) };
+})();`;
+(async () => {
+  const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' });
+  let fails = 0; const ok = (n, c, x) => { console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? ' — ' + x : '')); if (!c) fails++; };
+  // Not the owner: kit must stay hidden.
+  let p = await b.newPage(); await p.addInitScript(mock(false));
+  await p.goto('file://' + require('path').join(__dirname, 'felt_castle_siege_dev.html') + ''); await p.waitForTimeout(800);
+  ok('Hidden from a viewer who is not the owner', (await p.locator('#fk-btn').count()) === 0, await p.evaluate(() => FeedbackKit.mode()));
+  await p.close();
+  // Owner.
+  p = await b.newPage({ viewport: { width: 390, height: 844 } }); await p.addInitScript(mock(true));
+  const errs = []; p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + require('path').join(__dirname, 'felt_castle_siege_dev.html') + '');
+  await p.waitForSelector('#fk-btn');
+  ok('Shown to the owner, using the page store', true, await p.evaluate(() => FeedbackKit.mode()));
+  await p.click('#launch-btn'); await p.waitForTimeout(600);
+  await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
+  await p.fill('#fk-note', 'Mock store note'); await p.click('text=Save note');
+  await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });
+  const st = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { n: __mock.docs.size, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, hasPic: v && 'picture' in v, launches: v && v.game.launches.length }; });
+  ok('Note saved in the page store, picture stored separately', st.n === 1 && st.pics === 1 && !!st.pictureId && !st.hasPic, JSON.stringify(st));
+  await p.waitForTimeout(200);
+  ok('Waiting count shows 1', (await p.textContent('#fk-badge')) === '1');
+  await p.click('#fk-btn'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
+  await p.click('text=Export all notes'); await p.waitForTimeout(500);
+  const ex = await p.evaluate(() => __mock.saved.map(s => ({ f: s.filename, notes: JSON.parse(s.data).notes.length })));
+  ok('Export goes through the download permission', ex.length === 1 && ex[0].notes === 1, JSON.stringify(ex));
+  await p.click('#fk-saved button:has-text("Delete")'); await p.click('button:has-text("Delete") >> nth=-1');
+  await p.waitForTimeout(400);
+  const del = await p.evaluate(() => ({ n: __mock.docs.size, pics: __mock.blobs.size }));
+  ok('Delete asks in the panel, then removes the note and its picture', del.n === 0 && del.pics === 0, JSON.stringify(del));
+  ok('No page errors', errs.length === 0, errs.join('; '));
+  await b.close(); console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
+})();

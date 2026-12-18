@@ -19,7 +19,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, acceptDownloads: true });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto('file://' + devHtml);
-  await page.waitForFunction(() => window.FeedbackKit && window.FeltSiege && window.FeltSiege.getWorld());
+  await page.waitForFunction(() => window.FeedbackKit && window.FeltSiege && window.FeltSiege.getWorld() && document.getElementById('fk-btn'));
   check('Kit button shown with its label', await page.locator('[aria-label="Tell Claude about this screen"]').isVisible());
 
   // Play: fire one shot, let it fly briefly.
@@ -41,10 +41,19 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   await page.fill('#fk-note', 'Test note: the boulder went through the wooden block without breaking it.');
   await page.click('text=Save note');
   await page.waitForSelector('#fk-panel', { state: 'detached', timeout: 4000 });
-  const after = await page.evaluate(() => ({ paused: window.FeltSiege.snapshot().paused, notes: window.FeedbackKit.notes().length }));
+  const after = await page.evaluate(async () => ({ paused: window.FeltSiege.snapshot().paused, notes: (await window.FeedbackKit.notes()).length }));
   check('Note saved and panel closed', after.notes === 1);
   check('Game resumes when the panel closes', after.paused === false);
+  await page.waitForTimeout(200);
   check('Waiting count shows 1', (await page.textContent('#fk-badge')) === '1');
+
+  // Discard question appears in the panel (Claude pages block pop-up questions).
+  await page.click('#fk-btn'); await page.waitForSelector('#fk-panel');
+  await page.fill('#fk-note', 'to be discarded');
+  await page.click('#fk-box > button:has-text("Close")');
+  check('Discard question shown in the panel', await page.locator('text=Discard this note?').isVisible());
+  await page.click('button:has-text("Discard")');
+  await page.waitForSelector('#fk-panel', { state: 'detached' });
 
   // Export.
   await page.click('#fk-btn'); await page.waitForSelector('#fk-panel');
@@ -53,7 +62,7 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const out = path.join(os.tmpdir(), dl.suggestedFilename());
   await dl.saveAs(out);
   check('Export file produced', fs.existsSync(out), dl.suggestedFilename());
-  await page.click('text=Close');
+  await page.click('#fk-box > button:has-text("Close")');
 
   // Replay the exported note against the game's own rules.
   const rep = execFileSync('node', [path.join(__dirname, 'replay_notes.cjs'), out], { encoding: 'utf8' });

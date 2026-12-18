@@ -22,6 +22,19 @@
     if (text != null) e.textContent = text;
     return e;
   }
+  function ask(container, text, yes, no) {
+    return new Promise(function (resolve) {
+      var q = el('div', { style: 'border:2px solid #e8508a;border-radius:8px;padding:8px;margin:8px 0;background:#fff' });
+      q.appendChild(el('div', null, text));
+      q.appendChild(el('button', { class: 'fk-on', onclick: function () { q.remove(); resolve(true); } }, yes));
+      q.appendChild(el('button', { onclick: function () { q.remove(); resolve(false); } }, no));
+      container.appendChild(q); q.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function toast(text) {
+    var t = el('div', { role: 'status', style: 'position:fixed;left:16px;right:16px;bottom:16px;background:#222;color:#fff;padding:12px;border-radius:8px;z-index:100000;font:15px sans-serif' }, text);
+    doc.body.appendChild(t); setTimeout(function () { t.remove(); }, 5000);
+  }
   function cut(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
   function isoLocal(d) {
     var off = -d.getTimezoneOffset(), sign = off >= 0 ? '+' : '-', a = Math.abs(off);
@@ -30,15 +43,70 @@
       p(d.getMinutes()) + ':' + p(d.getSeconds()) + sign + p(Math.floor(a / 60)) + ':' + p(a % 60);
   }
   function newId() { return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
-  function readNotes() {
-    try { var v = global.localStorage.getItem(KEY); return v ? JSON.parse(v) : []; } catch (e) { return null; }
+  // ---------- working storage adapter (ARC-004) ----------
+  // Claude page: notes in the page's private store (owner-only rules), pictures as assets.
+  // Plain file (local testing): notes in this browser only.
+  var store = null, mode = 'starting';
+  function localList() { try { var v = global.localStorage.getItem(KEY); return v ? JSON.parse(v) : []; } catch (e) { return null; } }
+  function localWrite(list) { try { global.localStorage.setItem(KEY, JSON.stringify(list)); return true; } catch (e) { return false; } }
+  var LocalStore = {
+    list: function () { var l = localList(); return l === null ? Promise.reject(new Error('no device storage')) : Promise.resolve(l); },
+    save: function (note) {
+      var l = localList(); if (l === null) return Promise.reject(new Error('no device storage'));
+      l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);
+      return localWrite(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
+    },
+    remove: function (note) { var l = localList() || []; localWrite(l.filter(function (n) { return n.id !== note.id; })); return Promise.resolve(); },
+    pictureUrl: function (note) { return note.picture || ''; },
+    usage: function () { var v = null; try { v = global.localStorage.getItem(KEY); } catch (e) {} return Promise.resolve('Using ' + ((v ? v.length * 2 : 0) / 1048576).toFixed(2) + ' MB (storage limit not available)'); }
+  };
+  function dataUrlToBlob(u) {
+    var parts = u.split(','), bin = atob(parts[1]), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: 'image/jpeg' });
   }
-  function writeNotes(list) {
-    try { global.localStorage.setItem(KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
+  function makeClaudeStore(db, assets) {
+    var col = 'devnotes';
+    return {
+      list: function () {
+        return db.collection(col).get().then(function (snap) {
+          var out = snap.docs.map(function (d) { return d.data(); });
+          out.sort(function (x, y) { return x.created < y.created ? 1 : -1; });
+          return out;
+        });
+      },
+      save: function (note) {                                                       // SAV-001: note first, then picture
+        var pic = note.picture, rec = JSON.parse(JSON.stringify(note));
+        delete rec.picture;
+        rec.pictureId = rec.pictureId || '';
+        if (pic && !rec.pictureId) rec.pictureStatusUnderlying = rec.pictureStatus, rec.pictureStatus = 'pending';
+        return db.doc(col + '/' + note.id).set(rec).then(function () {
+          if (!pic || rec.pictureId || !assets) return rec;
+          return assets.upload(dataUrlToBlob(pic), { type: 'image/jpeg' }).then(function (r) {
+            rec.pictureId = r.id; rec.pictureStatus = rec.pictureStatusUnderlying; delete rec.pictureStatusUnderlying; // SAV-017
+            rec.revision += 1;
+            return db.doc(col + '/' + note.id).set(rec).then(function () { return rec; });
+          }, function (err) {
+            rec.pictureStatus = 'failed: upload (' + (err && err.code || 'error') + ')';   // SAV-022
+            return db.doc(col + '/' + note.id).set(rec).then(function () { return rec; });
+          });
+        });
+      },
+      remove: function (note) {                                                     // SAV-013
+        return db.doc(col + '/' + note.id).delete().then(function () {
+          if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
+        });
+      },
+      pictureUrl: function (note) { return note.pictureId ? '/_blob/' + note.pictureId : ''; },
+      usage: function () {
+        if (!assets) return Promise.resolve('Pictures can\'t be stored here.');
+        return assets.list().then(function (r) {
+          var u = r.usage; return 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB';
+        }, function () { return 'Using an unknown amount (storage limit not available)'; });
+      }
+    };
   }
-  function storageBytes() {
-    try { var v = global.localStorage.getItem(KEY); return v ? v.length * 2 : 0; } catch (e) { return 0; }
-  }
+  var downloads = null;
   var kitErrors = [];
   function kitError(msg) { kitErrors.push({ time: isoLocal(new Date()), message: cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
 
@@ -103,9 +171,12 @@
   var panel = null, session = null;
 
   function updateBadge() {                                                          // OPN-003
-    var list = readNotes() || [], n = list.filter(function (x) { return x.status === 'waiting'; }).length;
-    badge.textContent = n > 99 ? '99+' : String(n);
-    badge.style.display = n ? 'block' : 'none';
+    if (!store) return;
+    store.list().then(function (list) {
+      var n = list.filter(function (x) { return x.status === 'waiting'; }).length;
+      badge.textContent = n > 99 ? '99+' : String(n);
+      badge.style.display = n ? 'block' : 'none';
+    }, function () {});
   }
   global.addEventListener('keydown', function (e) {                                 // OPN-007
     if (e.key === 'F1' || (e.metaKey && e.shiftKey && (e.key === 'f' || e.key === 'F'))) {
@@ -156,11 +227,11 @@
     } catch (err) {
       kitError(err && err.message);
       closeKit(true);
-      alert('The feedback panel couldn\'t open. Please try again.');              // OPN-010
+      toast('The feedback panel couldn\'t open. Please try again.');              // OPN-010
     }
   }
 
-  var drawCanvas, strokes = [], current = null, kind = 'problem', noteBox, msg;
+  var drawCanvas, strokes = [], current = null, kind = 'problem', noteBox, msg, saveBtnRef = null, saving = false;
   function buildPanel() {
     strokes = []; kind = 'problem';
     panel = el('div', { id: 'fk-panel', tabindex: '-1', role: 'dialog', 'aria-label': 'Feedback' });
@@ -180,7 +251,7 @@
       box.appendChild(el('div', null));
       box.lastChild.appendChild(el('button', { class: 'fk-on' }, 'Pen'));
       box.lastChild.appendChild(el('button', { onclick: function () { strokes.pop(); redraw(); } }, 'Undo'));
-      box.lastChild.appendChild(el('button', { onclick: function () { if (strokes.length && confirm('Remove all your drawing?')) { strokes = []; redraw(); } } }, 'Clear'));
+      box.lastChild.appendChild(el('button', { onclick: function () { if (!strokes.length) return; ask(box, 'Remove all your drawing?', 'Remove', 'Keep').then(function (y) { if (y) { strokes = []; redraw(); } }); } }, 'Clear'));
       box.appendChild(el('div', { class: 'fk-small' }, 'Some parts of the screen may be missing from this picture: ' + session.capture.skipped.join(', ') + '.'));
     } else {
       box.appendChild(el('div', { class: 'fk-msg' }, 'The screen couldn\'t be captured this time. Your note and where you were will still be saved.'));
@@ -203,13 +274,15 @@
     msg = el('div', { class: 'fk-msg', role: 'status' });
     box.appendChild(msg);
     var saveBtn = el('button', { class: 'fk-on', onclick: saveNote }, 'Save note');
+    saveBtnRef = saveBtn; saving = false;
     box.appendChild(saveBtn);
     box.appendChild(el('button', { onclick: showSaved }, 'Saved notes'));
     box.appendChild(el('button', { onclick: function () {
       var dirty = noteBox.value.trim() || strokes.length;
-      if (!dirty || confirm('Discard this note?')) { clearDraft(); closeKit(); }   // EXP-008
+      if (!dirty) { closeKit(); return; }
+      ask(box, 'Discard this note?', 'Discard', 'Keep editing').then(function (y) { if (y) { clearDraft(); closeKit(); } });   // EXP-008
     } }, 'Close'));
-    box.appendChild(el('div', { class: 'fk-small' }, 'Game ' + session.game.pauseStatus + '. Feedback Kit ' + KIT_VERSION + ' (test build).'));
+    box.appendChild(el('div', { class: 'fk-small' }, 'Game ' + session.game.pauseStatus + '. Notes are kept in: ' + mode + '. Feedback Kit ' + KIT_VERSION + ' (test build).'));
     doc.body.appendChild(panel);
     panel.focus();
     if (noteBox.value) noteBox.dispatchEvent(new Event('input'));
@@ -238,8 +311,8 @@
   function saveNote() {
     var words = noteBox.value;
     if (!words.trim() && !strokes.length) { msg.textContent = 'Add a few words or draw on the picture first.'; return; } // EXP-004
-    var list = readNotes();
-    if (list === null) { msg.textContent = 'This note can\'t be kept on this device yet. Keep this panel open until it saves.'; return; }
+    if (saving) return;                                                             // SAV-002
+    saving = true; saveBtnRef.disabled = true; saveBtnRef.textContent = 'Saving…';
     var note = {
       format: '1', id: session.id, revision: 1, app: S.appName, appVersion: S.appVersion, kitVersion: KIT_VERSION,
       kind: kind, note: words, created: isoLocal(new Date()),
@@ -249,31 +322,39 @@
       waypoint: session.waypoint, game: session.game, status: 'waiting', reply: '', fixedIn: '',
       history: [{ date: isoLocal(new Date()), who: 'Graham', field: 'note', action: 'created' }]
     };
-    var existing = list.filter(function (n) { return n.id === note.id; }).length;    // SAV-002: same ID, no duplicate
-    if (!existing) list.unshift(note);
-    if (!writeNotes(list)) { msg.textContent = 'Storage is full. To make room, delete old notes. You can export them first to keep a copy.'; return; }
-    var check = (readNotes() || []).filter(function (n) { return n.id === note.id; }).length;
-    if (!check) { msg.textContent = 'This note couldn\'t be saved (not found after saving). Your words are kept here; try again in a moment.'; return; }
-    clearDraft();
-    msg.textContent = 'Saved';                                                        // SAV-005
-    setTimeout(function () { closeKit(); }, 1000);
+    store.save(note).then(function () {
+      clearDraft();
+      msg.textContent = 'Saved';                                                      // SAV-005
+      setTimeout(function () { closeKit(); }, 1000);
+    }, function (err) {
+      saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
+      msg.textContent = 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
+    });
   }
 
   // ---------- F7 / F8 saved notes, export, delete ----------
   function showSaved() {
-    var list = readNotes() || [];
     var box = panel.querySelector('#fk-box');
+    store.list().then(function (list) { renderSaved(box, list); }, function (err) {
+      msg.textContent = 'Saved notes couldn\'t be read (' + (err && (err.code || err.message)) + ').';
+    });
+  }
+  function renderSaved(box, list) {
     var view = el('div', { id: 'fk-saved' });
     view.appendChild(el('h3', null, 'Saved notes'));
-    view.appendChild(el('div', { class: 'fk-small' }, 'Using ' + (storageBytes() / 1048576).toFixed(2) + ' MB (storage limit not available)'));
+    var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
+    store.usage().then(function (s) { use.textContent = s; });
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to tell Claude about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
-      row.appendChild(n.picture ? el('img', { src: n.picture, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
+      var src = store.pictureUrl(n);
+      row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
       row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + (n.status === 'waiting' ? 'Waiting' : n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)));
       row.appendChild(el('button', { onclick: function () {
-        if (!confirm('Delete this note and its picture? This can\'t be undone.')) return;   // SAV-007
-        writeNotes((readNotes() || []).filter(function (x) { return x.id !== n.id; })); updateBadge(); view.remove(); showSaved();
+        ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
+          if (!y) return;
+          store.remove(n).then(function () { updateBadge(); view.remove(); showSaved(); });
+        });
       } }, 'Delete'));
       view.appendChild(row);
     });
@@ -287,19 +368,33 @@
     view.scrollIntoView();
   }
   function exportText() {
-    return JSON.stringify({ exportedBy: 'Feedback Kit ' + KIT_VERSION, app: S.appName, exported: isoLocal(new Date()), notes: readNotes() || [] }, null, 1);
+    return store.list().then(function (notes) {
+      return Promise.all(notes.map(function (n) {                                   // pictures go into the file (HND-003)
+        if (n.picture || !n.pictureId) return n;
+        return fetch('/_blob/' + n.pictureId).then(function (r) { return r.blob(); }).then(function (b) {
+          return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { var c = JSON.parse(JSON.stringify(n)); c.picture = fr.result; res(c); }; fr.onerror = function () { res(n); }; fr.readAsDataURL(b); });
+        }).catch(function () { return n; });
+      })).then(function (full) {
+        return JSON.stringify({ exportedBy: 'Feedback Kit ' + KIT_VERSION, app: S.appName, exported: isoLocal(new Date()), notes: full }, null, 1);
+      });
+    });
   }
-  function exportAll(out) {                                                           // HND-002 (JSON file in this probe, not ZIP)
-    try {
-      var d = new Date(), name = S.appName + ' notes ' + isoLocal(d).slice(0, 10) + '.json';
-      var blob = new Blob([exportText()], { type: 'application/json' });
+  function exportAll(out) {                                                         // HND-002 (one JSON file in this probe, not ZIP)
+    var name = S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.json';
+    exportText().then(function (text) {
+      if (downloads) {
+        return downloads.save({ filename: name, data: text }).then(function () { out.textContent = 'Exported "' + name + '".'; });
+      }
+      var blob = new Blob([text], { type: 'application/json' });
       var a = el('a', { href: URL.createObjectURL(blob), download: name });
       doc.body.appendChild(a); a.click(); a.remove();
       out.textContent = 'Export started: "' + name + '". If no file appears, use "Copy all notes" instead.';
-    } catch (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && err.message) + ').'; }
+    }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; }); // HND-005
   }
   function copyAll(out) {
-    var text = exportText();
+    exportText().then(function (text) { copyText(text, out); });
+  }
+  function copyText(text, out) {
     var done = function () { out.textContent = 'All notes copied. Paste them into a new Claude chat.'; };
     var fail = function (err) { out.textContent = 'Copying didn\'t work here (' + (err && err.message || 'blocked') + ').'; };
     try {
@@ -313,18 +408,36 @@
     if (panel) { panel.remove(); panel = null; }
     if (session && !session.wasPaused && global.FeltSiege) {
       try { global.FeltSiege.setPaused(false); }                                      // CAP-023
-      catch (e) { alert('The game couldn\'t carry on. Please reload it to continue.'); } // CAP-024
+      catch (e) { toast('The game couldn\'t carry on. Please reload it to continue.'); } // CAP-024
     }
     session = null;
     button.style.visibility = 'visible';
     updateBadge();
   }
 
-  function start() {
+  function show(m, s) {
+    mode = m; store = s;
     doc.body.appendChild(button);
     hookWorld();
     updateBadge();
-    global.FeedbackKit = { version: KIT_VERSION, open: openKit, notes: readNotes, exportText: exportText, errors: function () { return kitErrors.slice(); } };
+  }
+  function start() {
+    hookWorld();
+    global.FeedbackKit = { version: KIT_VERSION, open: openKit, mode: function () { return mode; },
+      notes: function () { return store ? store.list() : Promise.resolve([]); },
+      exportText: exportText, errors: function () { return kitErrors.slice(); } };
+    var C = global.claude;
+    if (!C || typeof C.use !== 'function') { show('local test (this browser only)', LocalStore); return; }
+    // Claude page: show the kit only to the owner, and keep notes in the page's private store.
+    Promise.all([C.use('user'), C.use('db'), C.use('assets'), C.use('downloads')]).then(function (r) {
+      var user = r[0], db = r[1];
+      downloads = r[3];
+      return (user ? user.isOwner() : Promise.resolve(false)).then(function (owner) {
+        if (owner !== true) { mode = 'hidden (viewer is not the owner)'; return; }      // GEN-003
+        if (!db) { show('this device only (the page store is unavailable)', LocalStore); return; }
+        show('Claude page store', makeClaudeStore(db, r[2]));
+      });
+    }, function (err) { kitError('start: ' + (err && err.message)); mode = 'hidden (could not check the viewer)'; });
   }
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start); else setTimeout(start, 0);
 })(typeof window !== 'undefined' ? window : this);
