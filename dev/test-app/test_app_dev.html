@@ -405,7 +405,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       if (!session.wasPaused && host.pause) host.pause();                            // CAP-019 (games)
       session.pauseStatus = host.pauseStatus ? host.pauseStatus() : 'not applicable';
       session.waypoint = {                                                           // CTX-001: at the press
-        screen: screenName(), heading: SENS ? ((PRIV.screens || []).indexOf(doc.title) >= 0 ? cut(doc.title, 80) : '[hidden]') : cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),
+        screen: screenName(), heading: SENS ? screenName() : cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),   // PRV-019: in a sensitive app only a surveyed screen name
         screenSize: global.innerWidth + ' by ' + global.innerHeight,
         device: cut(safeText(global.navigator.userAgent), 160),
         touch: ('ontouchstart' in global || (global.navigator.maxTouchPoints || 0) > 0) ? 'touch screen' : 'no touch screen', // CTX-011
