@@ -1,14 +1,14 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.8 · matches save point S-34 (ChatGPT validation R-028 and the rebuild plan)
+**Date:** 18 December 2026 · Handover v1.9 · matches save point S-35 (rebuild priority 1, safe saving, done)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
 Continue building the Feedback Kit from its specification. This is an existing build, not a fresh one: read what is there, keep what works, and carry on from the next step below. Deliver working code and passing checks, not a plan or a rewritten specification.
 
 **The one authority**
-"Feedback Kit working file S-34 (ChatGPT validation R-028 recorded, rebuild plan).md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-34, section 2 wins. Review v2.1 overstated what is built (R-028): treat its "Built" marks as unproved.
+"Feedback Kit working file S-35 (rebuild priority 1 safe saving done).md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-35, section 2 wins. Review v2.1 overstated what is built (R-028): treat its "Built" marks as unproved.
 
 **Where everything is**
 - Code: GitHub repository https://github.com/grahamgilesuk-svg/felt-castle-siege, branch `feedback-kit-test`. Kit files are in `dev/feedback-kit/` (core.js, platform-claude.js, platform-browser.js, host-page.js, vendor/html2canvas). The game's own connection is `dev/felt_castle_siege_connection.js`; the ordinary test app is `dev/test-app/app.html`. `dev/README.md` explains the layout. The repository's `HANDOVER.md` covers the game itself.
@@ -26,13 +26,14 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_browser_test.cjs        # 19 kit chec
 CHROMIUM_PATH=/path/to/chrome node dev/kit_claude_store_test.cjs   # 26 kit checks against a stand-in Claude page store
 CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit checks in the ordinary test app
 node dev/privacy_test.cjs                             # 22 private-detail checks with made-up details
-CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 22 "Private details kept out" checks in a made-up care record app
+CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 27 "Private details kept out" checks in a made-up care record app
 CHROMIUM_PATH=/path/to/chrome node dev/kit_features_test.cjs      # 18 checks: arrow, own screenshot, expected, severity, hide button, clearing, storage full
+CHROMIUM_PATH=/path/to/chrome node dev/kit_safe_saving_test.cjs   # 18 breaking checks for safe saving (old copies, deletion races, leases, lost pictures, two windows)
 node dev/release_check.cjs                            # run before ANY push to main: the public game must hold no part of the kit
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 170 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 188 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
@@ -49,7 +50,7 @@ All 170 checks pass. Build the public game only from `src/` as `HANDOVER.md` des
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-Follow the rebuild plan in section 2 of S-34 ("ChatGPT's validation of kit 0.3 (R-028) and the rebuild plan"), in its order: 1 safe saving; 2 sensitive pictures and facts (show only what is approved); 3 the owner's words, chat and device storage; 4 the record and the developer AI (replies, not direct writes); 5 export and restore; then chat, smaller fixes, games, proof and connections. For every rule you call built, add a test that tries to break it (D-113). Until priorities 1 to 5 and the new privacy proof pass, use the kit only with disposable test notes and fit it to no app holding health, money or case details.
+Priority 1 of the rebuild plan (safe saving) is done; see "Rebuild progress" in section 2 of S-35. Carry on with priority 2: in a sensitive app, pictures and recorded facts show only what is approved for each screen, starting from everything covered; then priorities 3 to 10 in order. Every "built" claim needs a check that tries to break it, run against the old code as well (D-113, D-116).
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.
 
 **Checkpoints**
