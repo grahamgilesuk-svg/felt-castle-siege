@@ -11,7 +11,7 @@
   'use strict';
   var S = global.FeedbackKitSettings || {};
   if (S.developmentFlag !== true) return;                                         // GEN-001
-  var KIT_VERSION = '0.3';
+  var KIT_VERSION = '0.4';
   var OWNER = 'Owner';                                                            // no personal name anywhere in the kit
   var DEV_AI = S.developerAIName || 'The developer AI';                            // CON-015, CON-014
   // The output contract's status table (LOOP-006) and who may write which field (LOOP-010).
@@ -142,7 +142,8 @@
     if (!already && have.length >= QMAX) return false;                               // refuse rather than discard (GEN-015)
     try { global.localStorage.setItem(QPRE + note.id, JSON.stringify({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note })); return true; } catch (e) { return false; }
   }
-  function queueMark(id, failed) { try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
+  var failedHere = {};                                                            // refusals remembered even when the device can't record them (25b)
+  function queueMark(id, failed) { failedHere[id] = failed; try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
   function queueDrop(id) { try { global.localStorage.removeItem(QPRE + id); } catch (e) {} }
   function withTimeout(pr, ms) {
     var timer;
@@ -155,7 +156,7 @@
     if (!platform || retrying) return Promise.resolve();
     retrying = true;
     var work = function () {
-      return queueAll().filter(function (e) { return !e.failed; }).reduce(function (c, e) {
+      return queueAll().filter(function (e) { return !e.failed && !failedHere[e.note.id]; }).reduce(function (c, e) {
         return c.then(function () {
           // A retry goes through the store's guarded save, which never replaces a copy already
           // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
@@ -168,7 +169,12 @@
     };
     var L = global.navigator && global.navigator.locks;                           // one retrying window at a time
     var run = L && L.request ? L.request('feedbackkit-retry-' + (S.appId || 'app'), { ifAvailable: true }, function (lock) { return lock ? work() : null; }) : work();
-    return Promise.resolve(run).then(function () { retrying = false; updateBadge(); }, function () { retrying = false; });
+    return Promise.resolve(run).then(function () { retrying = false; updateBadge(); refreshOpenList(); }, function () { retrying = false; });
+  }
+
+  function refreshOpenList() {                                                    // the open list shows what just happened (25a)
+    var v = panel && panel.querySelector('#fk-saved');
+    if (v && v.style.display !== 'none' && !panel.querySelector('#fk-note-view')) { var m = v.querySelector('.fk-msg'); showSaved(m ? m.textContent : ''); }
   }
 
   // ---------- rolling context (CTX-003) ----------
@@ -211,7 +217,7 @@
     '#fk-box button.fk-on{background:#e8508a;color:#fff;border-color:#e8508a}' +
     '#fk-box textarea{width:100%;box-sizing:border-box;min-height:90px;font:16px sans-serif;padding:8px}' +
     '#fk-pic{position:relative;width:100%;touch-action:none}#fk-pic canvas{display:block;margin:0 auto;max-width:100%;max-height:42vh;width:auto;height:auto;border-radius:6px}' +   // the note box stays in view on tall screens
-    '#fk-box button.fk-open{color:#222;font:15px sans-serif;padding:4px 0;min-height:44px}.fk-msg{color:#a0003a;margin:6px 0}.fk-small{font-size:15px;color:#555}' +
+    '#fk-box button.fk-open{color:#222;font:15px sans-serif;padding:4px 0;min-height:44px}.fk-msg{color:#a0003a;margin:6px 0}.fk-warn{background:#fff4d6;border-left:4px solid #b26b00;padding:6px 8px;margin:6px 0;font-size:15px}.fk-small{font-size:15px;color:#555}' +
     '#fk-log{margin:6px 0}.fk-me,.fk-ai{padding:8px 10px;border-radius:10px;margin:6px 0;white-space:pre-wrap}.fk-me{background:#fde3ee;margin-left:15%}.fk-ai{background:#eef3ea;margin-right:15%}' +
     '#fk-chat{border-top:1px solid #ddd;margin-top:10px;padding-top:8px}#fk-chat textarea{min-height:56px}' +
     '.fk-row{display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:8px 0}.fk-row img{width:64px;height:36px;object-fit:cover;border-radius:4px}';
@@ -587,9 +593,16 @@
       note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
     }
     note[host.evidenceField || 'state'] = session.evidence;
-    withTimeout(platform.store.save(note), SAVE_MS).then(function () {
+    withTimeout(platform.store.save(note), SAVE_MS).then(function (res) {
       clearDraft();
-      msg.textContent = 'Saved';                                                      // SAV-005
+      if (res && res.pictureLost) {                                                   // A3: told before the panel closes
+        saveBtnRef.textContent = 'Saved';
+        msg.textContent = 'Note saved, but the picture couldn\'t be uploaded or kept on this device, so the picture was lost.';
+        setTimeout(function () { closeKit(); }, 8000);                                // long enough to read before it closes
+        return;
+      }
+      msg.textContent = res && res.picture === 'waiting' ? 'Saved. The picture is still uploading and will be added by itself.'
+        : res && res.picture === 'refused, kept' ? 'Saved. The picture couldn\'t be uploaded yet; it is kept on this device and will be tried again.' : 'Saved';   // SAV-005
       setTimeout(function () { closeKit(); }, 1000);
     }, function (err) {
       if (isTemporary(err)) {
@@ -615,7 +628,8 @@
   // ---------- F7 / F8 saved notes, export, delete ----------
   function withQueued(list) {                                                     // notes still waiting to save show too
     var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
-    var q = queueAll().filter(function (e) { return !ids[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed) c.__failed = e.failed; return c; });
+    var h = platform.store.health ? platform.store.health() : {}, gone = {}; (h.deleted || []).forEach(function (id) { gone[id] = true; });
+    var q = queueAll().filter(function (e) { return !ids[e.note.id] && !gone[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed || failedHere[e.note.id]) c.__failed = e.failed || failedHere[e.note.id]; return c; });
     return q.concat(list).sort(function (x, y) { return x.created < y.created ? 1 : -1; });            // LOOP-001: one list, newest first
   }
   function showSaved(message) {
@@ -631,13 +645,20 @@
     var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
     platform.store.usage().then(function (s) { use.textContent = s; });
     var out = el('div', { class: 'fk-msg', role: 'status' }, message || null);
+    var hl = platform.store.health ? platform.store.health() : null;
+    if (hl) {
+      if (hl.incomplete) view.appendChild(el('p', { class: 'fk-warn' }, 'Storage couldn\'t be read completely, so notes are not shown until it can be. Nothing has been removed.'));
+      if (hl.withheld && hl.withheld.length) view.appendChild(el('p', { class: 'fk-warn' }, hl.withheld.length + (hl.withheld.length === 1 ? ' note is' : ' notes are') + ' hidden until its stored history checks out. Nothing has been removed.'));
+      if (hl.moveProblem) view.appendChild(el('p', { class: 'fk-warn' }, hl.moveProblem));
+      if (hl.held && hl.held.length) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, hl.held.length + (hl.held.length === 1 ? ' change is' : ' changes are') + ' held for your review'));
+    }
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
       var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
       var summary = el('button', { class: 'fk-open', 'data-note': n.id, style: 'flex:1;text-align:left;border:none;background:none', onclick: function () { renderNote(view, n, out); } },
-        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? (n.__failed ? ' · Couldn\'t save: ' + n.__failed : ' · Waiting to save') : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
+        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? (n.__failed ? ' · Couldn\'t save: ' + n.__failed : ' · Waiting to save') : '') + (n.__conflict ? ' · Changed in two places' : '') + (n.__legacy ? ' · Moving to the new format' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
       row.appendChild(summary);
       view.appendChild(row);
     });
@@ -650,10 +671,11 @@
     if (oldDone.length) view.appendChild(el('button', { onclick: function () {
       ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
         if (!y) return;
-        var done = 0;
-        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
+        var done = 0, partly = 0;
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; partly++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
           updateBadge(); view.remove();
-          showSaved(done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.');   // SAV-021
+          var tail = partly ? ' ' + partly + (partly === 1 ? ' of them still has' : ' of them still have') + ' a picture or stored record to remove; it will be tried again.' : '';
+          showSaved((done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.') + tail);   // SAV-021
         });
       });
     } }, 'Clear ' + oldDone.length + ' finished notes older than 90 days'));               // SAV-009, never automatic
@@ -666,6 +688,21 @@
     box.appendChild(view);
     view.scrollIntoView();
   }
+  function showHeld(view, out) {
+    platform.store.heldChanges().then(function (items) {
+      var box = el('div', { id: 'fk-held' });
+      box.appendChild(el('h3', null, 'Changes held for your review'));
+      box.appendChild(el('p', { class: 'fk-small' }, 'These changes were made somewhere you couldn\'t see when you deleted a note or removed a detail. They are kept, not shown in the list, and not sent to the developer AI.'));
+      items.forEach(function (it) {
+        var s = it.state || {};
+        box.appendChild(el('div', { class: 'fk-row' }, (it.at || '').replace('T', ' ').slice(0, 16) + ' · ' + it.why + ' — ' + cut(s.note || '(no words)', 200)));
+      });
+      box.appendChild(el('button', { onclick: function () { box.remove(); } }, 'Back'));
+      var old = view.querySelector('#fk-held'); if (old) old.remove();
+      view.appendChild(box); box.scrollIntoView();
+    }, function (e) { out.textContent = 'Held changes couldn\'t be read (' + (e.code || e.message) + ').'; });
+  }
+
   // ---------- F7 export and restore: one ZIP file, readable anywhere (HND-002 to HND-012) ----------
   var CRC = (function () { var c, tab = []; for (var n = 0; n < 256; n++) { c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tab[n] = c >>> 0; } return tab; })();
   function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
@@ -804,11 +841,22 @@
       full.appendChild(el('div', { class: 'fk-small' }, (h.date || '').replace('T', ' ').slice(0, 16) + ' · ' + h.who + ' · ' + h.field + ' ' + h.action + ('new' in h ? ': ' + (h.previous || '(empty)') + ' → ' + h.new : '')));
     });
     var acts = el('div', { style: 'margin-top:10px' });
-    if (!n.__queued && n.status === 'fixed in development') {                      // LOOP-004, LOOP-011
+    if (n.__conflict) {                                                             // v1.1 section 1: the owner chooses, nothing is lost
+      var cf = el('div', { class: 'fk-warn' }); cf.appendChild(el('strong', null, 'This note was changed in two places. Choose the version to keep; the other is kept in storage.'));
+      n.__conflict.forEach(function (hd) {
+        var s = hd.state || {};
+        cf.appendChild(el('div', { class: 'fk-small' }, 'Version from ' + (hd.at || '').replace('T', ' ').slice(0, 16) + ': ' + statusLabel(s) + ' — ' + cut(s.note || '', 100) + (s.reply ? ' · Reply: ' + cut(s.reply, 60) : '')));
+        cf.appendChild(el('button', { onclick: function () {
+          platform.store.keepVersion(n, hd.id).then(function () { view.remove(); showSaved('Version kept. The other version is still stored.'); }, function (e) { out.textContent = 'That couldn\'t be saved (' + (e.message || e.code) + ').'; });
+        } }, 'Keep this version'));
+      });
+      acts.appendChild(cf);
+    }
+    if (!n.__queued && !n.__conflict && n.status === 'fixed in development') {                      // LOOP-004, LOOP-011
       acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'done', confirmed: 'yes, fixed' }, view, out); } }, 'Yes, fixed'));
       acts.appendChild(el('button', { onclick: function () { act(n, { status: 'waiting', confirmed: 'not fixed' }, view, out); } }, 'Not fixed'));
     }
-    if (!n.__queued && n.status === 'needs your decision') {
+    if (!n.__queued && !n.__conflict && n.status === 'needs your decision') {
       if (n.approval === true) {                                                    // LOOP-005
         acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'in progress', decisionAnswer: 'go ahead' }, view, out); } }, 'Go ahead'));
         acts.appendChild(el('button', { onclick: function () { act(n, { status: 'won\'t do', decisionAnswer: 'don\'t do it' }, view, out); } }, 'Don\'t do it'));
@@ -819,7 +867,7 @@
       ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
         if (!y) return;
         platform.store.remove(n).then(function () { queueDrop(n.id); updateBadge(); view.remove(); showSaved('Deleted.'); }, function (err) {   // SAV-013: confirmed before the queued copy goes
-          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved('The note was deleted, but ' + err.message.replace(/^the note was deleted but /, '') + '.'); return; }
+          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.'); return; }
           out.textContent = 'This note couldn\'t be deleted (' + (err && (err.code || err.message)) + '). Nothing was removed; please try again.';
         });
       });

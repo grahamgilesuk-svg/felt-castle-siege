@@ -75,11 +75,12 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   const zipB64 = fs.readFileSync(out).toString('base64');
   const rt = await page.evaluate(async (b64) => {
     const u8 = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-    const before = JSON.stringify((await FeedbackKit.notes()).map(n => [n.id, n.note, n.picture.length]));
-    Object.keys(localStorage).filter(k => k.startsWith('feedbackkit-note-felt-castle-siege-')).forEach(k => localStorage.removeItem(k));
+    const pic = (n) => (n.pictureId && localStorage.getItem('feedbackkit-img-felt-castle-siege-' + n.pictureId) || '').length;   // kit 0.4: pictures stored separately
+    const before = JSON.stringify((await FeedbackKit.notes()).map(n => [n.id, n.note, pic(n)]));
+    Object.keys(localStorage).filter(k => k.startsWith('feedbackkit-rec-felt-castle-siege-') || k.startsWith('feedbackkit-img-felt-castle-siege-')).forEach(k => localStorage.removeItem(k));   // storage lost
     const m1 = await FeedbackKit.restoreZip(u8);
     const after = await FeedbackKit.notes();
-    const same = JSON.stringify(after.map(n => [n.id, n.note, n.picture.length])) === before;
+    const same = JSON.stringify(after.map(n => [n.id, n.note, pic(n)])) === before && pic(after[0]) > 1000;
     const m2 = await FeedbackKit.restoreZip(u8);
     const bad = u8.slice(); bad[200] ^= 255;
     let m3 = ''; try { await FeedbackKit.restoreZip(bad); } catch (e) { m3 = e.message; }

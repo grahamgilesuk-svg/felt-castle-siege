@@ -201,7 +201,7 @@ window.FeedbackKitSettings = (function () {
   'use strict';
   var S = global.FeedbackKitSettings || {};
   if (S.developmentFlag !== true) return;                                         // GEN-001
-  var KIT_VERSION = '0.3';
+  var KIT_VERSION = '0.4';
   var OWNER = 'Owner';                                                            // no personal name anywhere in the kit
   var DEV_AI = S.developerAIName || 'The developer AI';                            // CON-015, CON-014
   // The output contract's status table (LOOP-006) and who may write which field (LOOP-010).
@@ -332,7 +332,8 @@ window.FeedbackKitSettings = (function () {
     if (!already && have.length >= QMAX) return false;                               // refuse rather than discard (GEN-015)
     try { global.localStorage.setItem(QPRE + note.id, JSON.stringify({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note })); return true; } catch (e) { return false; }
   }
-  function queueMark(id, failed) { try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
+  var failedHere = {};                                                            // refusals remembered even when the device can't record them (25b)
+  function queueMark(id, failed) { failedHere[id] = failed; try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
   function queueDrop(id) { try { global.localStorage.removeItem(QPRE + id); } catch (e) {} }
   function withTimeout(pr, ms) {
     var timer;
@@ -345,7 +346,7 @@ window.FeedbackKitSettings = (function () {
     if (!platform || retrying) return Promise.resolve();
     retrying = true;
     var work = function () {
-      return queueAll().filter(function (e) { return !e.failed; }).reduce(function (c, e) {
+      return queueAll().filter(function (e) { return !e.failed && !failedHere[e.note.id]; }).reduce(function (c, e) {
         return c.then(function () {
           // A retry goes through the store's guarded save, which never replaces a copy already
           // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
@@ -358,7 +359,12 @@ window.FeedbackKitSettings = (function () {
     };
     var L = global.navigator && global.navigator.locks;                           // one retrying window at a time
     var run = L && L.request ? L.request('feedbackkit-retry-' + (S.appId || 'app'), { ifAvailable: true }, function (lock) { return lock ? work() : null; }) : work();
-    return Promise.resolve(run).then(function () { retrying = false; updateBadge(); }, function () { retrying = false; });
+    return Promise.resolve(run).then(function () { retrying = false; updateBadge(); refreshOpenList(); }, function () { retrying = false; });
+  }
+
+  function refreshOpenList() {                                                    // the open list shows what just happened (25a)
+    var v = panel && panel.querySelector('#fk-saved');
+    if (v && v.style.display !== 'none' && !panel.querySelector('#fk-note-view')) { var m = v.querySelector('.fk-msg'); showSaved(m ? m.textContent : ''); }
   }
 
   // ---------- rolling context (CTX-003) ----------
@@ -401,7 +407,7 @@ window.FeedbackKitSettings = (function () {
     '#fk-box button.fk-on{background:#e8508a;color:#fff;border-color:#e8508a}' +
     '#fk-box textarea{width:100%;box-sizing:border-box;min-height:90px;font:16px sans-serif;padding:8px}' +
     '#fk-pic{position:relative;width:100%;touch-action:none}#fk-pic canvas{display:block;margin:0 auto;max-width:100%;max-height:42vh;width:auto;height:auto;border-radius:6px}' +   // the note box stays in view on tall screens
-    '#fk-box button.fk-open{color:#222;font:15px sans-serif;padding:4px 0;min-height:44px}.fk-msg{color:#a0003a;margin:6px 0}.fk-small{font-size:15px;color:#555}' +
+    '#fk-box button.fk-open{color:#222;font:15px sans-serif;padding:4px 0;min-height:44px}.fk-msg{color:#a0003a;margin:6px 0}.fk-warn{background:#fff4d6;border-left:4px solid #b26b00;padding:6px 8px;margin:6px 0;font-size:15px}.fk-small{font-size:15px;color:#555}' +
     '#fk-log{margin:6px 0}.fk-me,.fk-ai{padding:8px 10px;border-radius:10px;margin:6px 0;white-space:pre-wrap}.fk-me{background:#fde3ee;margin-left:15%}.fk-ai{background:#eef3ea;margin-right:15%}' +
     '#fk-chat{border-top:1px solid #ddd;margin-top:10px;padding-top:8px}#fk-chat textarea{min-height:56px}' +
     '.fk-row{display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:8px 0}.fk-row img{width:64px;height:36px;object-fit:cover;border-radius:4px}';
@@ -777,9 +783,16 @@ window.FeedbackKitSettings = (function () {
       note.privacy = (hid || c.covered || withheld) ? hid + ' details hidden, ' + (c.covered || 0) + ' areas covered, ' + withheld + ' items withheld or left out' : 'Nothing hidden';
     }
     note[host.evidenceField || 'state'] = session.evidence;
-    withTimeout(platform.store.save(note), SAVE_MS).then(function () {
+    withTimeout(platform.store.save(note), SAVE_MS).then(function (res) {
       clearDraft();
-      msg.textContent = 'Saved';                                                      // SAV-005
+      if (res && res.pictureLost) {                                                   // A3: told before the panel closes
+        saveBtnRef.textContent = 'Saved';
+        msg.textContent = 'Note saved, but the picture couldn\'t be uploaded or kept on this device, so the picture was lost.';
+        setTimeout(function () { closeKit(); }, 8000);                                // long enough to read before it closes
+        return;
+      }
+      msg.textContent = res && res.picture === 'waiting' ? 'Saved. The picture is still uploading and will be added by itself.'
+        : res && res.picture === 'refused, kept' ? 'Saved. The picture couldn\'t be uploaded yet; it is kept on this device and will be tried again.' : 'Saved';   // SAV-005
       setTimeout(function () { closeKit(); }, 1000);
     }, function (err) {
       if (isTemporary(err)) {
@@ -805,7 +818,8 @@ window.FeedbackKitSettings = (function () {
   // ---------- F7 / F8 saved notes, export, delete ----------
   function withQueued(list) {                                                     // notes still waiting to save show too
     var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
-    var q = queueAll().filter(function (e) { return !ids[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed) c.__failed = e.failed; return c; });
+    var h = platform.store.health ? platform.store.health() : {}, gone = {}; (h.deleted || []).forEach(function (id) { gone[id] = true; });
+    var q = queueAll().filter(function (e) { return !ids[e.note.id] && !gone[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; if (e.failed || failedHere[e.note.id]) c.__failed = e.failed || failedHere[e.note.id]; return c; });
     return q.concat(list).sort(function (x, y) { return x.created < y.created ? 1 : -1; });            // LOOP-001: one list, newest first
   }
   function showSaved(message) {
@@ -821,13 +835,20 @@ window.FeedbackKitSettings = (function () {
     var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
     platform.store.usage().then(function (s) { use.textContent = s; });
     var out = el('div', { class: 'fk-msg', role: 'status' }, message || null);
+    var hl = platform.store.health ? platform.store.health() : null;
+    if (hl) {
+      if (hl.incomplete) view.appendChild(el('p', { class: 'fk-warn' }, 'Storage couldn\'t be read completely, so notes are not shown until it can be. Nothing has been removed.'));
+      if (hl.withheld && hl.withheld.length) view.appendChild(el('p', { class: 'fk-warn' }, hl.withheld.length + (hl.withheld.length === 1 ? ' note is' : ' notes are') + ' hidden until its stored history checks out. Nothing has been removed.'));
+      if (hl.moveProblem) view.appendChild(el('p', { class: 'fk-warn' }, hl.moveProblem));
+      if (hl.held && hl.held.length) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, hl.held.length + (hl.held.length === 1 ? ' change is' : ' changes are') + ' held for your review'));
+    }
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
       var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
       var summary = el('button', { class: 'fk-open', 'data-note': n.id, style: 'flex:1;text-align:left;border:none;background:none', onclick: function () { renderNote(view, n, out); } },
-        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? (n.__failed ? ' · Couldn\'t save: ' + n.__failed : ' · Waiting to save') : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
+        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? (n.__failed ? ' · Couldn\'t save: ' + n.__failed : ' · Waiting to save') : '') + (n.__conflict ? ' · Changed in two places' : '') + (n.__legacy ? ' · Moving to the new format' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
       row.appendChild(summary);
       view.appendChild(row);
     });
@@ -840,10 +861,11 @@ window.FeedbackKitSettings = (function () {
     if (oldDone.length) view.appendChild(el('button', { onclick: function () {
       ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
         if (!y) return;
-        var done = 0;
-        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
+        var done = 0, partly = 0;
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; partly++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
           updateBadge(); view.remove();
-          showSaved(done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.');   // SAV-021
+          var tail = partly ? ' ' + partly + (partly === 1 ? ' of them still has' : ' of them still have') + ' a picture or stored record to remove; it will be tried again.' : '';
+          showSaved((done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.') + tail);   // SAV-021
         });
       });
     } }, 'Clear ' + oldDone.length + ' finished notes older than 90 days'));               // SAV-009, never automatic
@@ -856,6 +878,21 @@ window.FeedbackKitSettings = (function () {
     box.appendChild(view);
     view.scrollIntoView();
   }
+  function showHeld(view, out) {
+    platform.store.heldChanges().then(function (items) {
+      var box = el('div', { id: 'fk-held' });
+      box.appendChild(el('h3', null, 'Changes held for your review'));
+      box.appendChild(el('p', { class: 'fk-small' }, 'These changes were made somewhere you couldn\'t see when you deleted a note or removed a detail. They are kept, not shown in the list, and not sent to the developer AI.'));
+      items.forEach(function (it) {
+        var s = it.state || {};
+        box.appendChild(el('div', { class: 'fk-row' }, (it.at || '').replace('T', ' ').slice(0, 16) + ' · ' + it.why + ' — ' + cut(s.note || '(no words)', 200)));
+      });
+      box.appendChild(el('button', { onclick: function () { box.remove(); } }, 'Back'));
+      var old = view.querySelector('#fk-held'); if (old) old.remove();
+      view.appendChild(box); box.scrollIntoView();
+    }, function (e) { out.textContent = 'Held changes couldn\'t be read (' + (e.code || e.message) + ').'; });
+  }
+
   // ---------- F7 export and restore: one ZIP file, readable anywhere (HND-002 to HND-012) ----------
   var CRC = (function () { var c, tab = []; for (var n = 0; n < 256; n++) { c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tab[n] = c >>> 0; } return tab; })();
   function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
@@ -994,11 +1031,22 @@ window.FeedbackKitSettings = (function () {
       full.appendChild(el('div', { class: 'fk-small' }, (h.date || '').replace('T', ' ').slice(0, 16) + ' · ' + h.who + ' · ' + h.field + ' ' + h.action + ('new' in h ? ': ' + (h.previous || '(empty)') + ' → ' + h.new : '')));
     });
     var acts = el('div', { style: 'margin-top:10px' });
-    if (!n.__queued && n.status === 'fixed in development') {                      // LOOP-004, LOOP-011
+    if (n.__conflict) {                                                             // v1.1 section 1: the owner chooses, nothing is lost
+      var cf = el('div', { class: 'fk-warn' }); cf.appendChild(el('strong', null, 'This note was changed in two places. Choose the version to keep; the other is kept in storage.'));
+      n.__conflict.forEach(function (hd) {
+        var s = hd.state || {};
+        cf.appendChild(el('div', { class: 'fk-small' }, 'Version from ' + (hd.at || '').replace('T', ' ').slice(0, 16) + ': ' + statusLabel(s) + ' — ' + cut(s.note || '', 100) + (s.reply ? ' · Reply: ' + cut(s.reply, 60) : '')));
+        cf.appendChild(el('button', { onclick: function () {
+          platform.store.keepVersion(n, hd.id).then(function () { view.remove(); showSaved('Version kept. The other version is still stored.'); }, function (e) { out.textContent = 'That couldn\'t be saved (' + (e.message || e.code) + ').'; });
+        } }, 'Keep this version'));
+      });
+      acts.appendChild(cf);
+    }
+    if (!n.__queued && !n.__conflict && n.status === 'fixed in development') {                      // LOOP-004, LOOP-011
       acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'done', confirmed: 'yes, fixed' }, view, out); } }, 'Yes, fixed'));
       acts.appendChild(el('button', { onclick: function () { act(n, { status: 'waiting', confirmed: 'not fixed' }, view, out); } }, 'Not fixed'));
     }
-    if (!n.__queued && n.status === 'needs your decision') {
+    if (!n.__queued && !n.__conflict && n.status === 'needs your decision') {
       if (n.approval === true) {                                                    // LOOP-005
         acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'in progress', decisionAnswer: 'go ahead' }, view, out); } }, 'Go ahead'));
         acts.appendChild(el('button', { onclick: function () { act(n, { status: 'won\'t do', decisionAnswer: 'don\'t do it' }, view, out); } }, 'Don\'t do it'));
@@ -1009,7 +1057,7 @@ window.FeedbackKitSettings = (function () {
       ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
         if (!y) return;
         platform.store.remove(n).then(function () { queueDrop(n.id); updateBadge(); view.remove(); showSaved('Deleted.'); }, function (err) {   // SAV-013: confirmed before the queued copy goes
-          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved('The note was deleted, but ' + err.message.replace(/^the note was deleted but /, '') + '.'); return; }
+          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.'); return; }
           out.textContent = 'This note couldn\'t be deleted (' + (err && (err.code || err.message)) + '). Nothing was removed; please try again.';
         });
       });
@@ -1172,181 +1220,758 @@ window.FeedbackKitSettings = (function () {
   else setTimeout(start, 0);
 })(typeof window !== 'undefined' ? window : this);
 </script>
-<script id="feedback-kit-platform-claude">
-/* Feedback Kit platform connector: Claude pages (0.2).
-   Used when the app runs as a Claude page (ARC-008 to ARC-011, FIT-024). Notes go in the page's
-   own store under an owner-only rule, pictures are stored separately, the owner is confirmed by
-   Claude, exports use Claude's download permission, and the chat box asks Claude directly.
-   Needs the page to declare: db (owner-only rule on "devnotes"), assets, user, downloads, and
-   sample (with images) for the chat. */
+<script id="feedback-kit-revlog">
+/* Feedback Kit revision-record engine (kit 0.4, saving architecture v1.1 with amendments v1.2).
+   Platform independent. Every record is written once under a unique name and never changed
+   by the kit; the current state of a note is worked out by reading its records.
+
+   A storage adapter provides (assessment v1.1 section 7):
+     put(name, text)  create or replace one record, all-or-nothing          (S1)
+     get(name)        the record's text, or null if missing; throws on error (S2)
+     list()           { items: [{ name, text }], complete: boolean }          (S3)
+     del(name)        delete one record; needs no space                      (S4)
+     limit            optional { records } for warnings
+   and throws errors with code 'full' (storage full) or 'temporary' (try again). Other codes are permanent.
+
+   Record kinds (all named by note and a random ID):
+     chg  a change: the note's complete state after one change, its parents and what it has seen
+     del  a deletion: the exact change IDs and fingerprints the owner saw and approved (A1)
+     rem  a removal: change IDs that must not be kept or shown (A6)
+     ph   a disposable placeholder kept for deleting at full storage (A2)
+     pic  a picture claim: picture file P belongs to change C (v1.1 section 6)
+     ab   an abandonment: change C will never be published; its pictures may go
+*/
+(function (root) {
+  'use strict';
+
+  // ---------- exact bytes and fingerprints (A4) ----------
+  function canon(v) {                                    // keys sorted, no spaces, text unchanged
+    if (v === null || typeof v !== 'object') {
+      if (typeof v === 'number' && !isFinite(v)) throw err('invalid', 'numbers must be finite');
+      if (v === undefined) throw err('invalid', 'undefined is not allowed');
+      return JSON.stringify(v);
+    }
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    return '{' + Object.keys(v).filter(function (k) { return v[k] !== undefined; }).sort()
+      .map(function (k) { return JSON.stringify(k) + ':' + canon(v[k]); }).join(',') + '}';
+  }
+  function subtle() {
+    var c = (typeof crypto !== 'undefined' && crypto) || (root && root.crypto);
+    if (!c || !c.subtle) throw err('no secure functions', 'this page has no secure functions, so notes can\'t be saved safely here');   // v1.1 9.10
+    return c.subtle;
+  }
+  function sha256(text) {
+    return subtle().digest('SHA-256', new TextEncoder().encode(text)).then(function (buf) {
+      return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function randomId() {
+    var c = (typeof crypto !== 'undefined' && crypto) || (root && root.crypto), a = new Uint8Array(16);
+    if (!c || !c.getRandomValues) throw err('no secure functions', 'no secure random numbers');
+    c.getRandomValues(a);
+    return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  function err(code, msg, extra) { var e = new Error(msg); e.code = code; if (extra) for (var k in extra) e[k] = extra[k]; return e; }
+
+  // A stored record is the canonical text of { b: <body text>, f: <fingerprint of body text> }.
+  function seal(body) {
+    var b = canon(body);
+    return sha256(b).then(function (f) { return { body: body, fp: f, text: canon({ b: b, f: f }) }; });
+  }
+  function unseal(name, text) {                          // returns { name, body, fp, ok }
+    var outer, body;
+    try { outer = JSON.parse(text); body = JSON.parse(outer.b); } catch (e) { return Promise.resolve({ name: name, ok: false, why: 'unreadable' }); }
+    return sha256(outer.b).then(function (f) { return { name: name, body: body, fp: outer.f, ok: f === outer.f, why: f === outer.f ? '' : 'fingerprint does not match' }; });
+  }
+
+  var PREFIX = { chg: 'chg-', del: 'del-', rem: 'rem-', ph: 'ph-', pic: 'pic-', ab: 'ab-' };
+  function nameFor(body) {
+    switch (body.kind) {
+      case 'chg': case 'del': case 'rem': return PREFIX[body.kind] + body.note + '-' + body.id;
+      case 'ph': return 'ph-' + body.note;
+      case 'pic': return 'pic-' + body.change + '-' + body.picture;
+      case 'ab': return 'ab-' + body.change;
+    }
+    throw err('invalid', 'unknown record kind');
+  }
+
+  // ---------- reading: the state of every note ----------
+  // Returns { complete, notes: { <noteId>: NoteView }, faults: [...], pictures: {...}, counts }.
+  // NoteView: { id, status, current, heads, held, conflict, reasons, approvedForCleanup, ... }
+  //   status: 'ok' | 'conflict' | 'deleted' | 'withheld' | 'removing'
+  function resolve(listing) {
+    return Promise.all(listing.items.map(function (it) { return unseal(it.name, it.text); })).then(function (recs) {
+      var out = { complete: !!listing.complete, notes: {}, faults: [], claims: [], abandoned: {}, counts: { records: listing.items.length } };
+      var by = {};                                         // note -> { chg:{id:rec}, del:[], rem:[], ph:bool }
+      function slot(n) { return by[n] || (by[n] = { chg: {}, del: [], rem: [], ph: false, bad: [] }); }
+      recs.forEach(function (r) {
+        if (!r.ok) {                                       // a replaced or damaged record is a fault, never used (v1.1 section 8)
+          var m = /^(chg|del|rem)-([^-]+)-/.exec(r.name);
+          out.faults.push({ name: r.name, why: r.why, note: m ? m[2] : null });
+          if (m) slot(m[2]).bad.push(r.name);
+          return;
+        }
+        var b = r.body;
+        if (nameFor(b) !== r.name) { out.faults.push({ name: r.name, why: 'name does not match contents', note: b.note || null }); if (b.note) slot(b.note).bad.push(r.name); return; }
+        if (b.kind === 'chg') slot(b.note).chg[b.id] = r;
+        else if (b.kind === 'del') slot(b.note).del.push(r);
+        else if (b.kind === 'rem') slot(b.note).rem.push(r);
+        else if (b.kind === 'ph') slot(b.note).ph = true;
+        else if (b.kind === 'pic') out.claims.push(b);
+        else if (b.kind === 'ab') out.abandoned[b.change] = true;
+      });
+      Object.keys(by).forEach(function (n) { out.notes[n] = noteView(n, by[n], out.complete); });
+      return out;
+    });
+  }
+
+  function noteView(n, s, complete) {
+    var v = { id: n, status: 'ok', current: null, heads: [], held: [], reasons: [], approvedForCleanup: [], placeholder: s.ph, changes: Object.keys(s.chg).length, removals: [] };
+    if (!complete) { v.status = 'withheld'; v.reasons.push('storage could not be read completely'); }   // A5
+    if (s.bad.length) { v.status = 'withheld'; v.reasons.push('a stored record does not match its fingerprint'); }
+
+    // Removal: covered changes, and anything built on them that hasn't seen the removal (A6, A7).
+    var covered = {}, remIds = {};
+    s.rem.forEach(function (r) { remIds[r.body.id] = r.body; r.body.covers.forEach(function (id) { covered[id] = r.body.id; }); v.removals.push(r.body.id); });
+    var chg = s.chg, ids = Object.keys(chg);
+    function restricted(id, seen) {                       // walks ancestry; a covered ancestor not acknowledged restricts
+      var stack = [id], visited = {};
+      while (stack.length) {
+        var c = stack.pop(); if (visited[c]) continue; visited[c] = true;
+        if (covered[c] && c !== id && (seen || []).indexOf(covered[c]) < 0) return true;
+        var rec = chg[c]; if (rec) rec.body.parents.forEach(function (p) { stack.push(p); });
+      }
+      return false;
+    }
+    var visible = {};
+    ids.forEach(function (id) {
+      var b = chg[id].body;
+      if (covered[id]) return;                            // removed material is never shown
+      if (restricted(id, b.seen)) { v.held.push({ id: id, why: 'built on removed material' }); return; }
+      visible[id] = chg[id];
+    });
+
+    // Missing parents and parent fingerprints (v1.1 section 8).
+    Object.keys(visible).forEach(function (id) {
+      var b = visible[id].body;
+      b.parents.forEach(function (p) {
+        if (covered[p]) return;                           // parent removed by an acknowledged removal
+        var pr = chg[p];
+        if (!pr) { v.status = 'withheld'; v.reasons.push('an earlier change of this note is missing'); return; }
+        if (b.parentFp && b.parentFp[p] && b.parentFp[p] !== pr.fp) { v.status = 'withheld'; v.reasons.push('an earlier change no longer matches what was saved'); }
+      });
+      (b.seen || []).forEach(function (rid) { if (!remIds[rid]) { v.status = 'withheld'; v.reasons.push('a removal this note refers to is missing'); } });
+    });
+
+    v.known = Object.keys(visible).map(function (id) { return { id: id, fp: visible[id].fp }; });   // what the owner can see
+    // Deletion (A1): the note is closed; only the approved changes may be cleaned up; anything else is held.
+    if (s.del.length) {
+      var approved = {};
+      s.del.forEach(function (d) { d.body.approved.forEach(function (a) { approved[a.id] = a.fp; }); });
+      v.status = v.status === 'withheld' ? 'withheld' : 'deleted';
+      v.deleted = s.del.map(function (d) { return { id: d.body.id, at: d.body.at, by: d.body.by }; });
+      ids.forEach(function (id) {
+        if (approved[id] && approved[id] === chg[id].fp) v.approvedForCleanup.push(id);
+        else v.held.push({ id: id, why: 'changed elsewhere and not seen when the note was deleted' });
+      });
+      return v;
+    }
+
+    // Heads: visible changes nothing visible is built on. Revision numbers decide nothing (v1.1 section 1).
+    var child = {};
+    Object.keys(visible).forEach(function (id) { visible[id].body.parents.forEach(function (p) { child[p] = true; }); });
+    v.heads = Object.keys(visible).filter(function (id) { return !child[id]; }).sort(function (a, b) {
+      var ra = visible[a].body.rev, rb = visible[b].body.rev; return rb - ra || (a < b ? -1 : 1);
+    }).map(function (id) { return { id: id, fp: visible[id].fp, rev: visible[id].body.rev, state: visible[id].body.state, at: visible[id].body.at, by: visible[id].body.by }; });
+    if (s.rem.length && !v.heads.length && ids.length) { if (v.status === 'ok') v.status = 'removing'; v.reasons.push('a removal is in progress; the clean copy is not ready yet'); }
+    if (v.status === 'ok' && v.heads.length > 1) v.status = 'conflict';
+    if (v.heads.length) v.current = v.heads[0];
+    if (!ids.length && v.status === 'ok') v.status = 'empty';
+    return v;
+  }
+
+  // ---------- writing ----------
+  function makeEngine(adapter, opts) {
+    opts = opts || {};
+    var who = opts.who || 'owner';
+    function now() { return (opts.now ? opts.now() : new Date()).toISOString(); }
+    function read() { return adapter.list().then(resolve); }
+
+    // A change is prepared once, with its permanent ID and exact text, then sent as often as needed (A4, v1.1 section 2).
+    function prepareChange(noteId, state, base, extra) {
+      base = base || {};
+      var parents = (base.heads || []).map(function (h) { return h.id; }).sort();
+      var parentFp = {}; (base.heads || []).forEach(function (h) { parentFp[h.id] = h.fp; });
+      var body = { kind: 'chg', v: 1, note: noteId, id: randomId(), parents: parents, parentFp: parentFp,
+        seen: (base.removals || []).slice().sort(), rev: Math.max.apply(null, [0].concat((base.heads || []).map(function (h) { return h.rev; }))) + 1,
+        at: now(), by: (extra && extra.by) || who, state: state };
+      if (extra && extra.resolution) body.resolution = extra.resolution;
+      return seal(body).then(function (s) { return { name: nameFor(body), text: s.text, fp: s.fp, body: body }; });
+    }
+    function newNoteId() { return 'n' + randomId().slice(0, 20); }
+
+    // Send a prepared record. Checks deletion and removal first (A7): a change to a deleted note,
+    // or one built on removed material, is not sent; it is held on the device for review.
+    function send(prep) {
+      return adapter.get(prep.name).then(function (have) {
+        if (have === prep.text) return 'already saved';
+        if (have !== null) return 'conflicting copy';      // same name, different bytes: never overwrite (v1.1 section 2)
+        return read().then(function (st) {
+          var nv = st.notes[prep.body.note];
+          if (prep.body.kind === 'chg' && nv) {
+            if (nv.deleted) return 'held: note deleted';
+            var known = prep.body.seen || [];
+            if (nv.removals.some(function (r) { return known.indexOf(r) < 0; }) && prep.body.parents.length) return 'held: removal not seen';
+          }
+          return adapter.put(prep.name, prep.text).then(function () { return 'sent'; });
+        });
+      }).then(function (outcome) {
+        if (outcome !== 'sent') return outcome;
+        return adapter.get(prep.name).then(function (back) { return back === prep.text ? 'saved' : 'not confirmed'; });   // confirmed only by reading back
+      });
+    }
+
+    // New note: placeholder first (A2), then the first change.
+    function createNote(state, noteId) {
+      var id = noteId || newNoteId();
+      return Promise.all([seal({ kind: 'ph', note: id }), prepareChange(id, state, null)]).then(function (r) {
+        return { noteId: id, placeholder: { name: 'ph-' + id, text: r[0].text }, change: r[1] };
+      });
+    }
+    function sendPlaceholder(p) { return adapter.get(p.name).then(function (h) { return h === p.text ? 'saved' : adapter.put(p.name, p.text).then(function () { return 'saved'; }); }); }
+
+    // Delete: list exactly what the owner saw (A1). At full storage, free only the note's own
+    // placeholder, then write the deletion under its own name (A2). Never removes note data first.
+    function deleteNote(view) {
+      var approved = [];
+      return read().then(function (st) {
+        var nv = st.notes[view.id];
+        if (!nv) throw err('missing', 'this note can\'t be found');
+        if (!st.complete) throw err('incomplete', 'storage can\'t be read completely, so nothing was deleted');
+        var seen = {}; (view.known || []).forEach(function (c) { seen[c.id] = c.fp; });
+        // what the owner saw: the changes behind the view they acted on
+        return adapter.list().then(function (l) { return Promise.all(l.items.filter(function (i) { return i.name.indexOf('chg-' + view.id + '-') === 0; }).map(function (i) { return unseal(i.name, i.text); })); })
+          .then(function (recs) {
+            recs.forEach(function (r) { if (r.ok && seen[r.body.id] === r.fp) approved.push({ id: r.body.id, fp: r.fp }); });
+            approved.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+            var body = { kind: 'del', v: 1, note: view.id, id: randomId(), approved: approved, at: now(), by: who };
+            return seal(body).then(function (s) {
+              var name = nameFor(body);
+              return adapter.put(name, s.text).catch(function (e) {
+                if (e.code !== 'full') throw e;
+                return adapter.get('ph-' + view.id).then(function (ph) {
+                  if (ph === null) throw err('full', 'storage is full and this note has no spare space kept for deleting it; nothing was deleted');
+                  return adapter.del('ph-' + view.id).then(function () { return adapter.put(name, s.text); }).catch(function (e2) {
+                    if (e2.code === 'full') throw err('full', 'storage filled up again before the deletion could be saved; the note is intact');
+                    throw e2;
+                  });
+                });
+              }).then(function () { return adapter.get(name); }).then(function (back) {
+                if (back !== s.text) throw err('not confirmed', 'the deletion could not be confirmed; the note is intact');
+                return { deletion: body.id, approved: approved.length, unseen: recs.filter(function (r) { return r.ok && !seen[r.body.id]; }).length };
+              });
+            });
+          });
+      });
+    }
+
+    // Clean-up after deletion: a separate step, only listed records (A1). Reading never deletes.
+    function cleanup(noteId, pictures) {
+      return read().then(function (st) {
+        var nv = st.notes[noteId];
+        if (!st.complete) return { done: 0, left: 0, refused: 'storage can\'t be read completely' };
+        if (!nv || !nv.deleted) return { done: 0, left: 0 };
+        var names = nv.approvedForCleanup.map(function (id) { return 'chg-' + noteId + '-' + id; });
+        if (nv.placeholder) names.push('ph-' + noteId);
+        var done = 0, failed = [];
+        return names.reduce(function (c, n) { return c.then(function () {               // each removal confirmed by reading back
+          return adapter.del(n).then(function () { return adapter.get(n); }).then(function (still) { if (still === null) done++; else failed.push(n); }, function () { failed.push(n); });
+        }); }, Promise.resolve())
+          .then(function () { return { done: done, left: failed.length, held: nv.held.length }; });
+      });
+    }
+
+    // Owner resolves a conflict: a new change based on every head shown (v1.1 section 1).
+    function resolveConflict(view, keepId, state) {
+      return prepareChange(view.id, state, view, { resolution: { method: 'owner chose', kept: keepId, setAside: view.heads.map(function (h) { return h.id; }).filter(function (i) { return i !== keepId; }).sort() } });
+    }
+
+    // Private-detail removal in stages (A6): block, clean copy, prove, publish, remove originals.
+    function removeDetail(view, cleanState, coversIds) {
+      var remBody = { kind: 'rem', v: 1, note: view.id, id: randomId(), covers: coversIds.slice().sort(), at: now(), by: who };
+      var stage = 'block';
+      return seal(remBody).then(function (rs) {
+        var remName = nameFor(remBody);
+        return adapter.put(remName, rs.text).then(function () { return adapter.get(remName); }).then(function (b) { if (b !== rs.text) throw err('not confirmed', 'the removal could not be started; nothing was changed'); })
+          .then(function () { stage = 'clean'; return prepareChange(view.id, cleanState, { heads: view.heads, removals: (view.removals || []).concat([remBody.id]) }); })
+          .then(function (clean) { return adapter.put(clean.name, clean.text).then(function () { return adapter.get(clean.name); }).then(function (b) { if (b !== clean.text) throw err('not confirmed', 'the clean copy could not be confirmed; originals kept'); return clean; }); })
+          .then(function (clean) {
+            stage = 'prove';                                   // the clean copy must stand on its own
+            return read().then(function (st) {
+              var nv = st.notes[view.id];
+              if (!nv || !nv.current || nv.current.id !== clean.body.id) throw err('not proved', 'the clean copy does not stand on its own yet; originals kept');
+              stage = 'remove';
+              var done = 0, left = [];
+              return coversIds.reduce(function (c, id) { return c.then(function () { var nm = 'chg-' + view.id + '-' + id;
+                return adapter.del(nm).then(function () { return adapter.get(nm); }).then(function (still) { if (still === null) done++; else left.push(id); }, function () { left.push(id); }); }); }, Promise.resolve())
+                .then(function () { return { removal: remBody.id, removed: done, outstanding: left, complete: left.length === 0 }; });
+            });
+          });
+      }).catch(function (e) { e.stage = stage; throw e; });
+    }
+
+    // Pictures (v1.1 section 6, A3): claim after upload, classify by evidence only.
+    function claimPicture(noteId, changeId, pictureId) {
+      var body = { kind: 'pic', note: noteId, change: changeId, picture: pictureId };
+      return seal(body).then(function (s) { var n = nameFor(body); return adapter.put(n, s.text).then(function () { return n; }); });
+    }
+    function abandon(changeId) {
+      var body = { kind: 'ab', change: changeId };
+      return seal(body).then(function (s) { return adapter.put(nameFor(body), s.text); });
+    }
+    function classifyPictures(st, pictureIds, waiting) {
+      waiting = waiting || {};                              // change IDs still waiting on this device
+      var use = {}, out = {};
+      Object.keys(st.notes).forEach(function (n) {
+        var nv = st.notes[n];
+        (nv.heads || []).forEach(function (h) { if (h.state && h.state.pictureId) use[h.state.pictureId] = 'in use'; });
+        (nv.held || []).forEach(function () {});
+      });
+      var claimBy = {}; st.claims.forEach(function (c) { (claimBy[c.picture] = claimBy[c.picture] || []).push(c); });
+      pictureIds.forEach(function (p) {
+        if (!st.complete) { out[p] = 'undecided'; return; }
+        if (use[p]) { out[p] = 'in use'; return; }
+        var cl = claimBy[p];
+        if (!cl) { out[p] = 'unclaimed'; return; }        // never deleted automatically
+        var cls = cl.map(function (c) {
+          var nv = st.notes[c.note];
+          if (waiting[c.change]) return 'unfinished';
+          if (nv && nv.deleted) return 'superseded';
+          if (st.abandoned[c.change]) return 'abandoned';
+          // superseded only when the note's current version already uses a DIFFERENT picture for that change (a duplicate upload);
+          // a claim whose link may still be in progress (no picture on the current version yet) stays unfinished
+          if (nv && nv.status === 'ok' && nv.current && nv.current.state && nv.current.state.pictureId && nv.current.state.pictureId !== p &&
+              (nv.current.id === c.change || nv.current.state.pictureChange === c.change)) return 'superseded';
+          return 'unfinished';
+        });
+        out[p] = cls.indexOf('unfinished') >= 0 ? 'unfinished' : cls[0];
+      });
+      return out;
+    }
+
+    return { read: read, prepareChange: prepareChange, send: send, createNote: createNote, sendPlaceholder: sendPlaceholder,
+      deleteNote: deleteNote, cleanup: cleanup, resolveConflict: resolveConflict, removeDetail: removeDetail,
+      claimPicture: claimPicture, abandon: abandon, classifyPictures: classifyPictures, newNoteId: newNoteId };
+  }
+
+  var api = { canon: canon, sha256: sha256, seal: seal, unseal: unseal, resolve: resolve, makeEngine: makeEngine, nameFor: nameFor, randomId: randomId };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.FeedbackKitRevlog = api;
+})(typeof window !== 'undefined' ? window : this);
+</script>
+<script id="feedback-kit-store-revlog">
+/* Feedback Kit store built on the revision-record engine (kit 0.4).
+   Gives the kit's screens the interface they already use (list, save, change, remove, pictures,
+   usage) while every write underneath is a new record that is never changed (architecture v1.1,
+   amendments v1.2). Platform connectors supply three small pieces:
+     records   the storage adapter described in revlog.js (put, get, list, del)
+     pictures  { upload(dataUrl) -> id, remove(id), list() -> [ids], url(id) -> string (sync) } or null
+     legacy    { notes() -> [old notes], deleted() -> [old IDs] } or null: notes in the old format,
+               read only, never changed or deleted, moved across one by one (v1.1 section 9.9) */
 (function (global) {
   'use strict';
-  if (!global.FeedbackKit) return;
-  var COL = 'devnotes';
-  function dataUrlToBlob(u) {
-    var parts = u.split(','), bin = atob(parts[1]), arr = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return new Blob([arr], { type: 'image/jpeg' });
-  }
-  var S = global.FeedbackKitSettings || {};
-  var PICS = 'feedbackkit-pics-' + (S.appId || 'app');                          // device copies of pictures not yet stored
-  var HOLDER = 'kit-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  var PERMANENT = ['invalid_argument', 'quota_exceeded', 'revoked', 'not_granted', 'capability_disabled', 'capability_removed', 'transform_error', 'deleted', 'changed elsewhere', 'unguarded'];
-  function temporary(err) {                                                     // worth trying again later: the store's own
-    var c = err && err.code;                                                    // codes only, unknown codes counting as
-    return typeof c === 'string' && PERMANENT.indexOf(c) < 0;                   // "unavailable"; an error with no code is a fault
-  }
-  function picsGet() { try { return JSON.parse(global.localStorage.getItem(PICS) || '{}'); } catch (e) { return {}; } }
-  function picsSet(m) { try { global.localStorage.setItem(PICS, JSON.stringify(m)); return true; } catch (e) { return false; } }
-  function blobToDataUrl(b) { return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.onerror = function () { res(''); }; fr.readAsDataURL(b); }); }
-  function makeStore(db, assets) {
-    function ref(id) { return db.doc(COL + '/' + id); }
-    function marker(id) { return db.doc(COL + '/del-' + id); }
-    function isDeleted(id) { return marker(id).get().then(function (s) { return !!s.exists; }); }
+  var RL = global.FeedbackKitRevlog || (typeof require === 'function' ? require('./revlog.js') : null);
+
+  function make(cfg) {
+    var S = cfg.settings || {}, APP = S.appId || 'app', records = cfg.records, pictures = cfg.pictures || null, legacy = cfg.legacy || null;
+    var engine = RL.makeEngine(records, { who: 'owner' });
+    var LS = function () { try { return global.localStorage; } catch (e) { return null; } };
+    var PREP = 'feedbackkit-prep-' + APP + '-', PJOB = 'feedbackkit-pics-' + APP + '-', LIMIT = (records.limit && records.limit.records) || 25000;
     function err(code, msg) { var e = new Error(msg); e.code = code; return e; }
-    // One guarded route for every write to a note (R-028 findings 18 to 20): a lock inside this page,
-    // so the kit's own operations on one note run one at a time, and the store's lease across devices.
-    // Without a lease nothing is written: no operation continues unguarded.
-    var locks = {};
-    function guarded(id, work) {
-      var prev = locks[id] || Promise.resolve();
-      var run = prev.catch(function () {}).then(function () {
-        var r = ref(id);
-        if (typeof r.acquire !== 'function') throw err('unguarded', 'the store offers no lease, so nothing was written');
-        var tries = 0;
-        function attempt() {
-          return r.acquire({ holder: HOLDER, ttlMs: 15000 }).then(function (a) {
-            if (a && a.acquired) return work();
-            if (++tries >= 10) throw err('busy', 'the note is busy on another device');
-            return new Promise(function (res) { setTimeout(res, 400); }).then(attempt);
-          });
-        }
-        return attempt();
-      });
-      locks[id] = run.then(function () {}, function () {});
-      return run;
+    function lget(k) { var s = LS(); if (!s) return null; try { var v = s.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+    function lput(k, v) { var s = LS(); if (!s) return false; try { s.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+    function ldel(k) { var s = LS(); if (s) try { s.removeItem(k); } catch (e) {} }
+    function lkeys(prefix) { var s = LS(), out = []; if (!s) return out; for (var i = 0; i < s.length; i++) { var k = s.key(i); if (k && k.indexOf(prefix) === 0) out.push(k); } return out; }
+
+    var retriedOnce = {}, refusedHere = {}, memJobs = {}, inflight = {}, PICTURE_WAIT_MS = S.pictureWaitMs || 3000;                           // picture jobs the device couldn't keep; uploads under way in this page
+    function jobGet(id) { return lget(PJOB + id) || memJobs[id] || null; }
+    function jobPut(id, j) { if (lput(PJOB + id, j)) { delete memJobs[id]; return true; } memJobs[id] = j; return false; }
+    function jobDel(id) { ldel(PJOB + id); delete memJobs[id]; }
+    function stateOf(note) {                                   // what a change record holds: no picture bytes, no screen-only fields
+      var s = {}; Object.keys(note).forEach(function (k) { if (k !== 'picture' && k !== 'revision' && k.indexOf('__') !== 0 && note[k] !== undefined) s[k] = note[k]; });
+      return JSON.parse(JSON.stringify(s));
     }
-    function picsGetSafe() { return picsGet(); }
-    function keepCopy(id, dataUrl, permanent) { var m = picsGet(); m[id] = { data: dataUrl, permanent: !!permanent }; return picsSet(m); }
-    function dropCopy(id) { var m = picsGet(); if (m[id]) { delete m[id]; picsSet(m); } }
-    function uploadPicture(id, dataUrl) {                                       // SAV-017, SAV-019, SAV-022, PRV-079
-      return assets.upload(dataUrlToBlob(dataUrl), { type: 'image/jpeg' }).then(function (up) {
-        return guarded(id, function () {
-          return Promise.all([isDeleted(id), ref(id).get()]).then(function (r) {
-            var gone = r[0], snap = r[1];
-            if (gone || !snap.exists) return assets.delete(up.id).catch(function () {}).then(function () { dropCopy(id); return 'deleted'; });
-            var now = snap.data();
-            if (now.pictureId && now.pictureId !== up.id) return assets.delete(up.id).catch(function () {}).then(function () { dropCopy(id); return 'already stored'; }); // no stray second picture
-            return ref(id).update({ pictureId: up.id, pictureStatus: now.pictureStatusUnderlying || now.pictureStatus, pictureStatusUnderlying: null, revision: (now.revision || 1) + 1 })
-              .then(function () { dropCopy(id); return 'stored'; });
-          });
+    var last = null, health = { withheld: [], held: [], deleted: [], conflicts: 0, faults: [], incomplete: false, legacyWaiting: 0, moveProblem: '' };
+
+    function read() {
+      return engine.read().then(function (st) {
+        last = st;
+        health = { withheld: [], held: [], deleted: [], conflicts: 0, faults: st.faults.slice(), incomplete: !st.complete, legacyWaiting: health.legacyWaiting, moveProblem: health.moveProblem };
+        Object.keys(st.notes).forEach(function (id) {
+          var v = st.notes[id];
+          if (v.status === 'withheld' || v.status === 'removing') health.withheld.push({ id: id, why: v.reasons.join('; ') });
+          v.held.forEach(function (h) { health.held.push({ note: id, change: h.id, why: h.why }); });
+          if (v.status === 'conflict') health.conflicts++;
+          if (v.deleted) health.deleted.push(id);
         });
-      }, function (e) {
-        var permanent = !temporary(e), kept = keepCopy(id, dataUrl, permanent);   // keep the device copy, and check it was kept
-        if (!permanent && kept) return 'pending';
-        var status = kept ? 'failed: upload (' + (e && e.code || 'error') + ')' : 'failed: picture lost (it couldn\'t be kept on this device either)';
-        return guarded(id, function () {
-          return ref(id).get().then(function (snap) {
-            if (!snap.exists) return 'deleted';
-            var now = snap.data();
-            return ref(id).update({ pictureStatus: status, pictureStatusUnderlying: null, revision: (now.revision || 1) + 1 }).then(function () { return 'failed'; });
-          });
-        });
+        return st;
       });
     }
-    return {
-      list: function () {
-        return db.collection(COL).get().then(function (snap) {
-          var all = snap.docs.map(function (d) { return d.data(); }).filter(Boolean), dead = {};
-          all.forEach(function (n) { if (n.deletedMarker) dead[n.id] = true; });
-          var out = all.filter(function (n) { return !n.deletedMarker && !dead[n.id]; });   // the marker wins on reading too
-          all.forEach(function (n) { if (!n.deletedMarker && dead[n.id]) guarded(n.id, function () { return ref(n.id).delete(); }).catch(function () {}); });
+    function asNote(v) {
+      var n = JSON.parse(JSON.stringify(v.current.state)); n.id = v.id; n.revision = v.current.rev;
+      if (v.status === 'conflict') n.__conflict = v.heads.map(function (h) { return { id: h.id, rev: h.rev, at: h.at, by: h.by, state: h.state }; });
+      return n;
+    }
+
+    // Moving old-format notes: copied one by one, each confirmed; the old data is never changed or deleted.
+    var moving = null;
+    function moveLegacy(st) {
+      if (!legacy || moving) return moving || Promise.resolve();
+      moving = Promise.all([legacy.notes(), legacy.deleted()]).then(function (r) {
+        var old = r[0] || [], dead = {}; (r[1] || []).forEach(function (id) { dead[id] = true; });
+        var todo = old.filter(function (n) { return n && n.id && !dead[n.id] && !st.notes[n.id]; });
+        health.legacyWaiting = todo.length; health.moveProblem = '';
+        return todo.reduce(function (c, n) { return c.then(function () { return save(n).then(function () { health.legacyWaiting--; }); }); }, Promise.resolve())
+          .catch(function (e) { health.moveProblem = 'Moving notes to the new format stopped (' + (e.code || e.message) + '). The old notes are kept and still shown; it will try again.'; });
+      }).then(function () { moving = null; }, function () { moving = null; });
+      return moving;
+    }
+    function legacyLeft(st) {
+      if (!legacy) return Promise.resolve([]);
+      return Promise.all([legacy.notes(), legacy.deleted()]).then(function (r) {
+        var dead = {}; (r[1] || []).forEach(function (id) { dead[id] = true; });
+        return (r[0] || []).filter(function (n) { return n && n.id && !dead[n.id] && !st.notes[n.id]; }).map(function (n) { var c = JSON.parse(JSON.stringify(n)); c.__legacy = true; return c; });
+      }).catch(function () { return []; });
+    }
+
+    // ---- list ----
+    function list() {
+      return read().then(function (st) {
+        if (!st.complete) return [];                          // A5: nothing shown until storage can be read completely
+        var out = [];
+        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if ((v.status === 'ok' || v.status === 'conflict') && v.current) out.push(asNote(v)); });
+        return legacyLeft(st).then(function (old) {
+          moveLegacy(st);
+          out = out.concat(old);
           out.sort(function (x, y) { return x.created < y.created ? 1 : -1; });
           return out;
         });
-      },
-      isDeleted: isDeleted,
-      temporary: temporary,
-      // Saving a new note, a retry of one, or a restored one. It never replaces a copy already in the
-      // store: an existing note at the same or a higher revision means this copy is old or already saved.
-      save: function (note) {                                                   // SAV-001, SAV-002, SAV-003, SAV-019
-        var pic = note.picture, rec = JSON.parse(JSON.stringify(note));
-        delete rec.picture;
-        rec.pictureId = rec.pictureId || '';
-        if (pic && !rec.pictureId) { rec.pictureStatusUnderlying = rec.pictureStatus; rec.pictureStatus = 'pending'; }
-        return guarded(note.id, function () {
-          return Promise.all([isDeleted(note.id), ref(note.id).get()]).then(function (r) {
-            if (r[0]) throw err('deleted', 'this note was deleted');
-            if (r[1].exists) {
-              var now = r[1].data();
-              if ((now.revision || 1) >= (rec.revision || 1)) return { outcome: (now.revision || 1) > (rec.revision || 1) ? 'a newer copy was already saved' : 'already saved', needsPicture: !!pic && !now.pictureId && now.pictureStatus === 'pending' };
-            }
-            return ref(note.id).set(rec).then(function () { return { outcome: 'saved', needsPicture: !!pic }; });
-          });
-        }).then(function (res) {
-          if (!res.needsPicture || !assets) return res;
-          return uploadPicture(note.id, pic).then(function (p) { res.picture = p; return res; });
+      });
+    }
+    function viewOf(id) { return read().then(function (st) { return { st: st, v: st.notes[id] }; }); }
+
+    // ---- save: a new note (or a restored one, or a retry). Note first, picture second (A3). ----
+    function save(note) {
+      if (!note || !note.id) return Promise.reject(err('invalid', 'note has no ID'));
+      return viewOf(note.id).then(function (r) {
+        var v = r.v;
+        if (v && v.deleted) throw err('deleted', 'this note was deleted');
+        if (v && v.changes > 0 && v.status !== 'empty') return sameAsStored(note).then(function (same) {
+          if (same) { if (!inflight[note.id]) finishPicture(note.id).catch(function () {}); return { outcome: 'already saved' }; }   // the note is saved; any picture carries on
+          return saveBranch(note, v);                          // a different version from another device: kept, never dropped
         });
-      },
-      retryPictures: function () {                                              // SAV-012: pending pictures again
-        var m = picsGet(), ids = Object.keys(m).filter(function (k) { return !m[k].permanent; });
-        return ids.reduce(function (chain, id) { return chain.then(function () { return uploadPicture(id, m[id].data).catch(function () {}); }); }, Promise.resolve())
-          .then(function () {                                                    // finish deletions whose picture couldn't be removed
-            return db.collection(COL).get().then(function (snap) {
-              return snap.docs.map(function (d) { return d.data(); }).filter(function (x) { return x && x.deletedMarker && x.pendingPicture; })
-                .reduce(function (c, mk) { return c.then(function () { return assets.delete(mk.pendingPicture).then(function () { return marker(mk.id).update({ pendingPicture: null }); }).catch(function () {}); }); }, Promise.resolve());
+        var prep = lget(PREP + note.id);                       // a retry resends exactly what was prepared (A4, req 2)
+        var ready = prep ? Promise.resolve(prep) : (function () {
+          var st = stateOf(note);
+          var hasPic = !!note.picture;
+          st.pictureStatusUnderlying = st.pictureStatus;
+          if (hasPic) st.pictureStatus = 'waiting to upload';
+          return engine.createNote(st, note.id).then(function (c) {
+            var p = { ph: c.placeholder, change: { name: c.change.name, text: c.change.text, fp: c.change.fp, body: c.change.body } };
+            if (!lput(PREP + note.id, p)) throw err('quota_exceeded', 'This note can\'t be kept on this device');
+            if (hasPic && !jobPut(note.id, { data: note.picture, attempt: 0 })) p.pictureNotKept = true;   // still uploaded from memory; lost only if that fails
+            return p;
+          });
+        })();
+        return ready.then(function (p) {
+          return engine.sendPlaceholder(p.ph).then(function () { return engine.send(p.change); }).then(function (out) {
+            if (out !== 'saved' && out !== 'already saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
+            ldel(PREP + note.id);
+            // The note is saved; the picture carries on. Wait briefly so a quick loss can still be reported before the panel closes (A3).
+            var picDone = finishPicture(note.id, p.pictureNotKept).catch(function () { return 'waiting'; });
+            return Promise.race([picDone, new Promise(function (res) { setTimeout(function () { res('waiting'); }, PICTURE_WAIT_MS); })])
+              .then(function (pic) { return { outcome: 'saved', picture: pic, pictureLost: pic === 'lost' }; });
+          });
+        });
+      }).catch(function (e) {
+        if (!isTemporary(e) && e && e.code !== 'deleted') {      // remember a permanent refusal so no route resends it (25b)
+          refusedHere[note.id] = e.code || 'refused';
+          var p = lget(PREP + note.id); if (p) { p.refused = e.code || 'refused'; lput(PREP + note.id, p); }
+        }
+        throw mapErr(e);
+      });
+    }
+    // Contents without the picture bookkeeping, for telling a repeat from a genuinely different version.
+    function content(st) { var c = JSON.parse(JSON.stringify(st)); ['picture', 'pictureId', 'pictureChange', 'pictureStatus', 'pictureStatusUnderlying', 'revision', 'id'].forEach(function (k) { delete c[k]; }); Object.keys(c).forEach(function (k) { if (k.indexOf('__') === 0) delete c[k]; }); return RL.canon(c); }
+    function sameAsStored(note) {
+      var want = content(stateOf(note));
+      return records.list().then(function (l) {
+        return Promise.all(l.items.filter(function (i) { return i.name.indexOf('chg-' + note.id + '-') === 0; }).map(function (i) { return RL.unseal(i.name, i.text); }));
+      }).then(function (recs) { return recs.some(function (r) { return r.ok && content(r.body.state) === want; }); });
+    }
+    function saveBranch(note, v) {                            // an independent version: no parent, so it shows as a clash for the owner
+      var key = PREP + note.id + '-b-' + content(stateOf(note)).length;
+      var prep = lget(key);
+      var ready = prep ? Promise.resolve(prep) : engine.prepareChange(note.id, stateOf(note), { removals: v.removals }).then(function (c) {
+        var p = { name: c.name, text: c.text, fp: c.fp, body: c.body }; lput(key, p); return p;
+      });
+      return ready.then(function (p) { return engine.send(p).then(function (out) {
+        if (out !== 'saved' && out !== 'already saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
+        ldel(key); return { outcome: 'saved as a second version' };
+      }); });
+    }
+    function mapErr(e) {
+      if (e && e.code === 'full') e.code = 'quota_exceeded';
+      return e;
+    }
+
+    // Upload, claim and link: separate recoverable steps (A3, v1.1 section 6).
+    function finishPicture(noteId, notKept) {
+      if (inflight[noteId]) return inflight[noteId];           // one upload per picture at a time in this page
+      var job = jobGet(noteId);
+      if (!job) return Promise.resolve('none');
+      if (!pictures) return markPicture(noteId, 'not saved: pictures can\'t be stored here').then(function () { jobDel(noteId); return 'lost'; });
+      var step = job.pictureId ? Promise.resolve(job.pictureId) : pictures.upload(job.data).then(function (id) {
+        job.pictureId = id; jobPut(noteId, job); return id;     // kept the moment the upload succeeds
+      });
+      var run = linkPicture(noteId, step, notKept);
+      inflight[noteId] = run;
+      return run.then(function (r) { delete inflight[noteId]; return r; }, function (e) { delete inflight[noteId]; throw e; });
+    }
+    function linkPicture(noteId, step, notKept) {
+      return step.then(function (pid) {
+        return viewOf(noteId).then(function (r) {
+          var v = r.v;
+          if (!v || v.deleted) { jobDel(noteId); return 'deleted'; }
+          if (!v.current) throw err('temporary', 'note not readable yet');
+          return engine.claimPicture(noteId, v.current.id, pid).then(function () {
+            if (v.current.state.pictureId) { jobDel(noteId); return 'already linked'; }   // a late result never replaces a good link
+            var st = JSON.parse(JSON.stringify(v.current.state));
+            st.pictureId = pid; st.pictureChange = v.current.id; st.pictureStatus = st.pictureStatusUnderlying || 'captured'; delete st.pictureStatusUnderlying;
+            return engine.prepareChange(noteId, st, v).then(function (p) { return engine.send(p); }).then(function (out) {
+              if (out !== 'saved' && out !== 'already saved') throw err('temporary', 'picture link not saved: ' + out);
+              jobDel(noteId); return 'stored';
             });
           });
-      },
-      // Deleting: marker first, then the note, then its picture, each step confirmed (SAV-013, SAV-014, SAV-019).
-      remove: function (note) {
-        return guarded(note.id, function () {
-          return ref(note.id).get().then(function (snap) {
-            var pid = snap.exists ? snap.data().pictureId : note.pictureId;
-            return marker(note.id).set({ deletedMarker: true, id: note.id, deleted: new Date().toISOString(), pendingPicture: pid || null })
-              .then(function () { return ref(note.id).delete(); })
-              .then(function () { return ref(note.id).get(); })
-              .then(function (after) { if (after.exists) throw err('partial', 'the note couldn\'t be removed from the store'); dropCopy(note.id); return pid; });
-          });
-        }).then(function (pid) {
-          if (!pid || !assets) return { outcome: 'deleted' };
-          return assets.delete(pid).then(function () { return marker(note.id).update({ pendingPicture: null }); }).then(function () { return { outcome: 'deleted' }; }, function () {
-            throw err('partial', 'the note was deleted but its picture couldn\'t be removed yet; it will be tried again');
-          });
+        });
+      }, function (e) {
+        if (isTemporary(e) && !notKept) return 'waiting';
+        var job = jobGet(noteId);
+        if (notKept || !job) { jobDel(noteId); return markPicture(noteId, 'failed: picture lost (it couldn\'t be uploaded or kept on this device)').then(function () { return 'lost'; }); }
+        // Refused: the copy is kept and tried once more at each start; the note records the failure meanwhile.
+        var first = !job.failed; job.failed = (e && e.code) || 'error'; job.pictureId = undefined; jobPut(noteId, job);
+        return (first ? markPicture(noteId, 'failed: upload (' + job.failed + '); the picture is kept on this device and will be tried again') : Promise.resolve()).then(function () { return 'refused, kept'; });
+      });
+    }
+    function markPicture(noteId, status) {                    // a separate change recording the loss, with its own revision
+      return viewOf(noteId).then(function (r) {
+        var v = r.v; if (!v || !v.current || v.current.state.pictureId) return;
+        var st = JSON.parse(JSON.stringify(v.current.state)); st.pictureStatus = status; delete st.pictureStatusUnderlying;
+        return engine.prepareChange(noteId, st, v).then(function (p) { return engine.send(p); });
+      });
+    }
+    function isTemporary(e) { var c = e && e.code; return ['temporary', 'timeout', 'unavailable', 'resource_exhausted', 'store_unavailable', 'rate_limited', 'upstream_error'].indexOf(c) >= 0; }
+
+    // ---- change: status, reply, decisions ----
+    function change(note, fields, check) {
+      if (note && note.__legacy) return Promise.reject(err('moving', 'This note is still being moved to the new format. Try again in a moment.'));
+      return viewOf(note.id).then(function (r) {
+        var v = r.v;
+        if (!r.st.complete) throw err('incomplete', 'Storage can\'t be read completely, so nothing was changed.');
+        if (!v || v.deleted) throw err('deleted', 'this note has been deleted');
+        if (v.status === 'conflict') throw err('conflict', 'This note was changed in two places. Choose which version to keep first.');
+        if (v.status !== 'ok') throw err('withheld', 'This note can\'t be changed until its stored history checks out.');
+        var fresh = asNote(v);
+        var bad = check && check(fresh); if (bad) throw bad;
+        if ((note.revision || 1) !== v.current.rev) throw err('changed elsewhere', 'this note was changed elsewhere, so your change wasn\'t saved');
+        var st = JSON.parse(JSON.stringify(v.current.state)); for (var k in fields) st[k] = fields[k];
+        return engine.prepareChange(note.id, st, v).then(function (p) { return engine.send(p); }).then(function (out) {
+          if (out !== 'saved') throw err(out.indexOf('held') === 0 ? 'deleted' : 'temporary', 'not saved: ' + out);
+          var n = JSON.parse(JSON.stringify(st)); n.id = note.id; n.revision = v.current.rev + 1; return n;
+        });
+      }).catch(function (e) { throw mapErr(e); });
+    }
+    function keepVersion(note, headId) {                     // the owner resolves a conflict (v1.1 section 1)
+      return viewOf(note.id).then(function (r) {
+        var v = r.v; if (!v || v.status !== 'conflict') throw err('no conflict', 'This note no longer has two versions.');
+        var h = v.heads.filter(function (x) { return x.id === headId; })[0]; if (!h) throw err('changed elsewhere', 'That version is no longer current.');
+        var st = JSON.parse(JSON.stringify(h.state));
+        st.history = (st.history || []).concat([{ date: new Date().toISOString(), who: 'Owner', field: 'version', action: 'chose this version when the note was changed in two places' }]);
+        return engine.resolveConflict(v, headId, st).then(function (p) { return engine.send(p); });
+      });
+    }
+
+    // ---- remove: deletion of the exact changes the owner saw (A1), then clean-up ----
+    function remove(note) {
+      if (note && note.__legacy) return Promise.reject(err('moving', 'This note is still being moved to the new format. Try again in a moment.'));
+      return viewOf(note.id).then(function (r) {
+        var v = r.v;
+        if (!v) { ldel(PREP + note.id); jobDel(note.id); return { outcome: 'deleted' }; }   // only ever waited on this device
+        return (v.deleted ? Promise.resolve() : engine.deleteNote(v)).then(function () {
+          ldel(PREP + note.id); jobDel(note.id);
+          return tidyDeleted(note.id);
+        });
+      }).catch(function (e) { throw mapErr(e); });
+    }
+    function tidyDeleted(noteId) {
+      return read().then(function (st) {
+        var v = st.notes[noteId]; if (!v || !v.deleted) return { outcome: 'deleted' };
+        var approved = {}; v.approvedForCleanup.forEach(function (id) { approved[id] = true; });
+        var keepPics = {}, dropPics = {};
+        return records.list().then(function (l) {                 // pictures used only by approved changes may go; held ones keep theirs
+          return Promise.all(l.items.filter(function (i) { return i.name.indexOf('chg-' + noteId + '-') === 0; }).map(function (i) { return RL.unseal(i.name, i.text); }));
+        }).then(function (recs) {
+          recs.forEach(function (rr) { if (!rr.ok || !rr.body.state || !rr.body.state.pictureId) return; (approved[rr.body.id] ? dropPics : keepPics)[rr.body.state.pictureId] = true; });
+          st.claims.forEach(function (c) { if (c.note === noteId) (approved[c.change] ? dropPics : keepPics)[c.picture] = true; });
+          return engine.cleanup(noteId);
+        }).then(function (cu) {
+          var pics = Object.keys(dropPics).filter(function (p) { return !keepPics[p]; }), left = cu.left;
+          if (!pictures) return { cu: cu, picsLeft: pics.length, left: left };
+          var failed = 0;
+          return pics.reduce(function (c, p) { return c.then(function () { return pictures.remove(p).then(function () { return records.list(); }).then(function (l) {
+            return Promise.all(l.items.filter(function (i) { return i.name.indexOf('pic-') === 0 && i.name.slice(-p.length - 1) === '-' + p; }).map(function (i) { return records.del(i.name); }));
+          }, function () { failed++; }); }); }, Promise.resolve()).then(function () { return { cu: cu, picsLeft: failed, left: left }; });
+        }).then(function (res) {
+          if (res.cu.refused) throw err('partial', 'the note is hidden, but storage couldn\'t be read completely, so its records will be removed later');
+          if (res.left) throw err('partial', 'the note is hidden, but ' + res.left + ' of its stored records couldn\'t be removed yet; it will be tried again');
+          if (res.picsLeft) throw err('partial', 'the note is hidden, but ' + (res.picsLeft === 1 ? 'one picture still needs' : res.picsLeft + ' pictures still need') + ' removing; it will be tried again');
+          return { outcome: 'deleted', held: res.cu.held || 0 };
+        });
+      });
+    }
+
+    // ---- retries: prepared changes, picture jobs, unfinished clean-ups ----
+    function retryPictures() {
+      var jobs = lkeys(PJOB).map(function (k) { return k.slice(PJOB.length); }).concat(Object.keys(memJobs));
+      var preps = lkeys(PREP).map(function (k) { return k.slice(PREP.length); });
+      return read().then(function (st) {
+        var chain = Promise.resolve();
+        // a permanent refusal is never resent
+        preps.forEach(function (id) { chain = chain.then(function () { var p = lget(PREP + id); if (!p || p.refused || refusedHere[id]) return; return engine.sendPlaceholder(p.ph).then(function () { return engine.send(p.change); }).then(function (out) { if (out === 'saved' || out === 'already saved') ldel(PREP + id); }).catch(function () {}); }); });
+        jobs.forEach(function (id) { chain = chain.then(function () {   // never waits on an upload already under way; a refused one is tried once per start
+          if (inflight[id]) return; var j = jobGet(id); if (j && j.failed) { if (retriedOnce[id]) return; retriedOnce[id] = true; }
+          return finishPicture(id).catch(function () {}); }); });
+        Object.keys(st.notes).forEach(function (id) { var v = st.notes[id]; if (v.deleted && (v.approvedForCleanup.length || v.placeholder)) chain = chain.then(function () { return tidyDeleted(id).catch(function () {}); }); });
+        return chain.then(tidyPictures).catch(function () {});
+      });
+    }
+    // Pictures removed only on evidence (v1.1 section 6): superseded or abandoned, never unclaimed or unfinished,
+    // never with an incomplete view, and never one this device is still linking.
+    function tidyPictures() {
+      if (!pictures || !pictures.list) return Promise.resolve();
+      return Promise.all([read(), pictures.list()]).then(function (r) {
+        var st = r[0]; if (!st.complete) return;
+        var mine = {}; lkeys(PJOB).forEach(function (k) { var j = lget(k); if (j && j.pictureId) mine[j.pictureId] = true; }); Object.keys(memJobs).forEach(function (k) { if (memJobs[k].pictureId) mine[memJobs[k].pictureId] = true; });
+        var cls = engine.classifyPictures(st, r[1], {});
+        var go = Object.keys(cls).filter(function (p) { return !mine[p] && (cls[p] === 'superseded' || cls[p] === 'abandoned'); });
+        return go.reduce(function (c, p) { return c.then(function () {
+          return pictures.remove(p).then(function () { return records.list(); }).then(function (l) {
+            return Promise.all(l.items.filter(function (i) { return i.name.indexOf('pic-') === 0 && i.name.slice(-p.length - 1) === '-' + p; }).map(function (i) { return records.del(i.name); }));
+          }).catch(function () {});                          // tried again next time
+        }); }, Promise.resolve());
+      });
+    }
+
+    function pictureUrl(note) {
+      if (note.pictureId && pictures) return pictures.url(note.pictureId);
+      var job = jobGet(note.id); return job ? job.data : (note.picture || '');
+    }
+    function withPicture(n) {
+      if (n.picture) return Promise.resolve(n);
+      var u = pictureUrl(n); if (!u) return Promise.resolve(n);
+      if (u.indexOf('data:') === 0) { var c0 = JSON.parse(JSON.stringify(n)); c0.picture = u; return Promise.resolve(c0); }
+      return fetch(u).then(function (r) { return r.blob(); }).then(function (b) { return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.onerror = function () { res(''); }; fr.readAsDataURL(b); }); })
+        .then(function (d) { var c = JSON.parse(JSON.stringify(n)); if (d) c.picture = d; return c; }).catch(function () { return n; });
+    }
+    function usage() {                                          // every kind of record counts (C1)
+      return read().then(function (st) {
+        var n = st.counts.records, share = n / LIMIT;
+        var line = n + ' of ' + LIMIT + ' stored records in use';
+        return (pictures && pictures.usage ? pictures.usage() : Promise.resolve(null)).then(function (u) {
+          if (u) { line = 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB of pictures, ' + u.files + ' of ' + u.maxFiles + ' pictures, ' + line; share = Math.max(share, u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0); }
+          if (!st.complete) line += ' (storage couldn\'t be read completely, so this may be out of date)';
+          return share >= 0.75 ? line + '. Storage is nearly full. Clear old notes to make room.' : line;
+        }, function () { return line; });
+      });
+    }
+
+    return {
+      list: list, save: save, change: change, remove: remove, keepVersion: keepVersion,
+      isDeleted: function (id) { return viewOf(id).then(function (r) { return !!(r.v && r.v.deleted); }); },
+      temporary: isTemporary, retryPictures: retryPictures, pictureUrl: pictureUrl, withPicture: withPicture, usage: usage,
+      health: function () { return health; },
+      heldChanges: function () {                               // owner review of held changes (A1, A7)
+        return records.list().then(function (l) {
+          var want = {}; health.held.forEach(function (h) { want['chg-' + h.note + '-' + h.change] = h; });
+          return Promise.all(l.items.filter(function (i) { return want[i.name]; }).map(function (i) { return RL.unseal(i.name, i.text).then(function (r) { return { note: want[i.name].note, change: want[i.name].change, why: want[i.name].why, state: r.ok ? r.body.state : null, at: r.ok ? r.body.at : '' }; }); }));
         });
       },
-      change: function (note, fields, check) {                                  // SAV-011, SAV-025, SAV-028
-        return guarded(note.id, function () {
-          return Promise.all([isDeleted(note.id), ref(note.id).get()]).then(function (r) {
-            if (r[0] || !r[1].exists) throw err('deleted', 'this note has been deleted');
-            var now = r[1].data();
-            var bad = check && check(now); if (bad) throw bad;                       // LOOP-021
-            if ((now.revision || 1) !== (note.revision || 1)) throw err('changed elsewhere', 'this note was changed elsewhere, so your change wasn\'t saved');
-            var upd = {}; for (var k in fields) upd[k] = fields[k];
-            upd.revision = (now.revision || 1) + 1;
-            return ref(note.id).update(upd).then(function () { return Object.assign({}, now, upd); });
-          });
-        });
+      engine: engine
+    };
+  }
+
+  var api = { make: make };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else global.FeedbackKitRevStore = api;
+})(typeof window !== 'undefined' ? window : this);
+</script>
+<script id="feedback-kit-platform-claude">
+/* Feedback Kit platform connector: Claude pages (0.4).
+   Used when the app runs as a Claude page (ARC-008 to ARC-011, FIT-024). Notes are kept as
+   never-changed revision records (store-revlog.js) under the page's owner-only rule, pictures are
+   stored separately, the owner is confirmed by Claude, exports use Claude's download permission,
+   and the chat box asks Claude directly.
+   Needs the page to declare: db (owner-only rule on "devnotes"), assets, user, downloads, and
+   sample (with images) for the chat.
+   Storage layout: records at devnotes/rec/r/<record name> as { n: name, t: exact text }.
+   Notes in the old format (devnotes/<id>) are read only and moved across; never changed or deleted. */
+(function (global) {
+  'use strict';
+  if (!global.FeedbackKit) return;
+  var S = global.FeedbackKitSettings || {};
+  var REC = 'devnotes/rec/r', OLD = 'devnotes';
+  function dataUrlToBlob(u) {
+    var parts = u.split(','), bin = atob(parts[1]), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: (/^data:([^;,]+)/.exec(u) || [0, 'image/jpeg'])[1] });
+  }
+  function code(e) {                                                            // the store's codes, as the engine expects
+    var c = e && e.code;
+    if (c === 'quota_exceeded') return 'full';
+    if (c === 'unavailable' || c === 'resource_exhausted' || c === 'timeout' || c === undefined && e && /offline|network/i.test(e.message || '')) return 'temporary';
+    return c || 'error';
+  }
+  function wrap(e) { var x = new Error((e && e.message) || 'storage error'); x.code = code(e); x.original = e && e.code; return x; }
+  function records(db) {
+    return {
+      limit: { records: 25000 },
+      put: function (name, text) { return db.doc(REC + '/' + name).set({ n: name, t: text }).catch(function (e) { throw wrap(e); }); },
+      get: function (name) { return db.doc(REC + '/' + name).get().then(function (s) { var d = s.exists ? s.data() : null; return d && typeof d.t === 'string' ? d.t : null; }, function (e) { throw wrap(e); }); },
+      list: function () {
+        return db.collection(REC).get().then(function (snap) {
+          var items = snap.docs.map(function (d) { return d.data(); }).filter(function (d) { return d && typeof d.n === 'string' && typeof d.t === 'string'; })
+            .map(function (d) { return { name: d.n, text: d.t }; });
+          return { items: items, complete: !(snap.metadata && snap.metadata.fromCache) };   // "from cache" may be incomplete (A5)
+        }, function (e) { throw wrap(e); });
       },
-      pictureUrl: function (note) { var m = picsGet(); return note.pictureId ? '/_blob/' + note.pictureId : (m[note.id] ? m[note.id].data : ''); },
-      withPicture: function (n) {                                               // pictures go into export files (HND-003, PRV-079)
-        if (n.picture) return Promise.resolve(n);
-        var m = picsGet();
-        if (!n.pictureId) { if (!m[n.id]) return Promise.resolve(n); var c0 = JSON.parse(JSON.stringify(n)); c0.picture = m[n.id].data; return Promise.resolve(c0); }
-        return fetch('/_blob/' + n.pictureId).then(function (r) { return r.blob(); }).then(blobToDataUrl).then(function (d) {
-          var c = JSON.parse(JSON.stringify(n)); if (d) c.picture = d; return c;
-        }).catch(function () { return n; });
-      },
-      usage: function () {
-        if (!assets) return Promise.resolve('Pictures can\'t be stored here.');
-        return Promise.all([assets.list(), db.collection(COL).get().then(function (s) { return s.docs.filter(function (d) { var v = d.data(); return v && !v.deletedMarker; }).length; }, function () { return null; })]).then(function (r) {  // SAV-008, SAV-015, SAV-024
-          var u = r[0].usage, docs = r[1], DOC_LIMIT = 25000;
-          var line = 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB of pictures' +
-            (u.maxFiles ? ', ' + u.files + ' of ' + u.maxFiles + ' pictures' : '') + (docs != null ? ', ' + docs + ' notes (note storage size not available)' : '');
-          var share = Math.max(u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0, docs != null ? docs / DOC_LIMIT : 0);
-          return share >= 0.8 ? line + '. Storage is nearly full. Clear old notes to make room.' : line;
-        }, function () { return 'Using an unknown amount (storage limit not available)'; });
-      }
+      del: function (name) { return db.doc(REC + '/' + name).delete().catch(function (e) { throw wrap(e); }); }
+    };
+  }
+  function pictures(assets) {
+    if (!assets) return null;
+    return {
+      upload: function (dataUrl) { return assets.upload(dataUrlToBlob(dataUrl), { type: (/^data:([^;,]+)/.exec(dataUrl) || [0, 'image/jpeg'])[1] }).then(function (r) { return r.id; }, function (e) { throw wrap(e); }); },
+      remove: function (id) { return assets.delete(id).then(function (r) { return r; }, function (e) { throw wrap(e); }); },
+      list: function () { return assets.list().then(function (r) { return (r.assets || []).map(function (a) { return a.id; }); }); },
+      usage: function () { return assets.list().then(function (r) { return r.usage; }); },
+      url: function (id) { return '/_blob/' + id; }
+    };
+  }
+  function legacy(db) {                                                         // read only (v1.1 section 9.9)
+    var all = function () { return db.collection(OLD).get().then(function (s) { return s.docs.map(function (d) { return d.data(); }).filter(Boolean); }, function () { return []; }); };
+    return {
+      notes: function () { return all().then(function (l) { return l.filter(function (n) { return n.id && n.format && !n.deletedMarker && typeof n.t !== 'string'; }); }); },
+      deleted: function () { return all().then(function (l) { return l.filter(function (n) { return n.deletedMarker; }).map(function (n) { return n.id; }); }); }
     };
   }
   function makeAsk(sample) {
@@ -1369,7 +1994,7 @@ window.FeedbackKitSettings = (function () {
         if (!db) return null;                                                       // fall back to the next platform
         return {
           name: 'Claude page store',
-          store: makeStore(db, r[2]),
+          store: global.FeedbackKitRevStore.make({ settings: S, records: records(db), pictures: pictures(r[2]), legacy: legacy(db) }),
           isOwner: function () { return user ? user.isOwner().then(function (v) { return v === true; }, function () { return false; }) : Promise.resolve(false); }, // ARC-010
           saveFile: function (name, data) {                                         // ARC-011: a Blob or text
             if (!downloads) return Promise.reject(new Error('downloads unavailable'));
@@ -1385,80 +2010,53 @@ window.FeedbackKitSettings = (function () {
 })(typeof window !== 'undefined' ? window : this);
 </script>
 <script id="feedback-kit-platform-browser">
-/* Feedback Kit platform connector: any browser (0.3).
-   Works anywhere, including outside Claude: notes are kept in this browser on this device,
-   pictures inside the notes, and exports are ordinary files that any AI can be given.
+/* Feedback Kit platform connector: any browser (0.4).
+   Works anywhere, including outside Claude: notes are kept in this browser on this device as
+   never-changed revision records (store-revlog.js), pictures as separate stored items, and exports
+   are ordinary files that any AI can be given.
    There is no way to check who is looking, so it shows the kit only when the settings say this
    development copy may be used without an identity check (ARC-016: a private copy only).
-   Each note and each deletion marker is its own stored item, so two open copies of the app
-   can't overwrite each other's lists (R-028 finding 25); writes to one note are serialised
-   with the browser's own locks where it has them. */
+   Notes in the older browser formats (one list, or one item per note) are read only and moved
+   across; the old items are never changed or deleted. */
 (function (global) {
   'use strict';
   if (!global.FeedbackKit) return;
   var S = global.FeedbackKitSettings || {};
-  var APP = S.appId || 'app', NOTE = 'feedbackkit-note-' + APP + '-', DEL = 'feedbackkit-del-' + APP + '-';
-  var OLD_LIST = 'feedbackkit-notes-' + APP, OLD_DEL = 'feedbackkit-deleted-' + APP;
+  var APP = S.appId || 'app', REC = 'feedbackkit-rec-' + APP + '-', IMG = 'feedbackkit-img-' + APP + '-';
   var ls = function () { try { return global.localStorage; } catch (e) { return null; } };
   function err(code, msg) { var e = new Error(msg); e.code = code; return e; }
-  function get(k) { var s = ls(); if (!s) return null; try { var v = s.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
-  function put(k, v) { var s = ls(); if (!s) throw err('no device storage', 'no device storage'); try { s.setItem(k, JSON.stringify(v)); } catch (e) { throw err('quota_exceeded', 'storage full'); } }   // SAV-020
-  function del(k) { var s = ls(); if (!s) throw err('no device storage', 'no device storage'); s.removeItem(k); if (s.getItem(k) !== null) throw err('partial', 'couldn\'t be removed'); }
   function keys(prefix) { var s = ls(), out = []; if (!s) return out; for (var i = 0; i < s.length; i++) { var k = s.key(i); if (k && k.indexOf(prefix) === 0) out.push(k); } return out; }
-  (function migrate() {                                                              // kit 0.2 kept one list; move it to one item per note
-    var s = ls(); if (!s) return;
-    try {
-      var l = JSON.parse(s.getItem(OLD_LIST) || 'null'), d = JSON.parse(s.getItem(OLD_DEL) || 'null');
-      if (Array.isArray(l)) { l.forEach(function (n) { if (n && n.id && !s.getItem(NOTE + n.id)) s.setItem(NOTE + n.id, JSON.stringify(n)); }); s.removeItem(OLD_LIST); }
-      if (Array.isArray(d)) { d.forEach(function (m) { if (m && m.id) s.setItem(DEL + m.id, JSON.stringify(m)); }); s.removeItem(OLD_DEL); }
-    } catch (e) {}
-  })();
-  function locked(id, work) {                                                         // one writer per note across this browser's windows
-    var L = global.navigator && global.navigator.locks;
-    return L && L.request ? L.request('feedbackkit-' + APP + '-' + id, function () { return Promise.resolve().then(work); }) : Promise.resolve().then(work);
-  }
-  function deleted(id) { return !!get(DEL + id); }
-  var store = {
-    list: function () {
-      if (!ls()) return Promise.reject(err('no device storage', 'no device storage'));
-      var out = keys(NOTE).map(function (k) { return get(k); }).filter(function (n) { return n && !deleted(n.id); });   // the marker wins on reading
-      out.sort(function (x, y) { return x.created < y.created ? 1 : -1; });
-      return Promise.resolve(out);
+  function put(k, v) { var s = ls(); if (!s) throw err('temporary', 'no device storage'); try { s.setItem(k, v); } catch (e) { throw err('full', 'storage full'); } }
+  var records = {
+    limit: { records: 25000 },
+    put: function (name, text) { return Promise.resolve().then(function () { put(REC + name, text); }); },
+    get: function (name) { return Promise.resolve().then(function () { var s = ls(); if (!s) throw err('temporary', 'no device storage'); return s.getItem(REC + name); }); },
+    list: function () { return Promise.resolve().then(function () { var s = ls(); if (!s) throw err('temporary', 'no device storage'); return { items: keys(REC).map(function (k) { return { name: k.slice(REC.length), text: s.getItem(k) }; }), complete: true }; }); },
+    del: function (name) { return Promise.resolve().then(function () { var s = ls(); if (!s) throw err('temporary', 'no device storage'); s.removeItem(REC + name); if (s.getItem(REC + name) !== null) throw err('temporary', 'couldn\'t be removed'); }); }
+  };
+  function rand() { var a = new Uint8Array(12); (global.crypto || {}).getRandomValues(a); return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+  var pictures = {
+    upload: function (dataUrl) { return Promise.resolve().then(function () { var id = rand(); put(IMG + id, dataUrl); return id; }); },
+    remove: function (id) { return Promise.resolve().then(function () { var s = ls(); if (s) s.removeItem(IMG + id); return { deleted: true }; }); },
+    list: function () { return Promise.resolve(keys(IMG).map(function (k) { return k.slice(IMG.length); })); },
+    url: function (id) { var s = ls(); return (s && s.getItem(IMG + id)) || ''; }
+  };
+  var legacy = {
+    notes: function () {
+      var s = ls(); if (!s) return Promise.resolve([]);
+      var out = {}, l;
+      try { l = JSON.parse(s.getItem('feedbackkit-notes-' + APP) || 'null'); } catch (e) { l = null; }
+      if (Array.isArray(l)) l.forEach(function (n) { if (n && n.id) out[n.id] = n; });
+      keys('feedbackkit-note-' + APP + '-').forEach(function (k) { try { var n = JSON.parse(s.getItem(k)); if (n && n.id) out[n.id] = n; } catch (e) {} });
+      return Promise.resolve(Object.keys(out).map(function (k) { return out[k]; }));
     },
-    isDeleted: function (id) { return Promise.resolve(deleted(id)); },
-    temporary: function () { return false; },
-    save: function (note) {                                                           // never replaces a copy at the same or a higher revision
-      return locked(note.id, function () {
-        if (deleted(note.id)) throw err('deleted', 'this note was deleted');           // SAV-019
-        var now = get(NOTE + note.id);
-        if (now && (now.revision || 1) >= (note.revision || 1)) return { outcome: (now.revision || 1) > (note.revision || 1) ? 'a newer copy was already saved' : 'already saved' };
-        put(NOTE + note.id, note);
-        return { outcome: 'saved' };
-      });
-    },
-    change: function (note, fields, check) {                                          // SAV-011, SAV-025
-      return locked(note.id, function () {
-        var now = get(NOTE + note.id);
-        if (!now || deleted(note.id)) throw err('deleted', 'this note has been deleted');
-        var bad = check && check(now); if (bad) throw bad;                             // LOOP-021
-        if ((now.revision || 1) !== (note.revision || 1)) throw err('changed elsewhere', 'this note was changed elsewhere, so your change wasn\'t saved');
-        for (var k in fields) now[k] = fields[k];
-        now.revision = (now.revision || 1) + 1;
-        put(NOTE + note.id, now);
-        return now;
-      });
-    },
-    remove: function (note) {                                                         // SAV-013, SAV-014: marker first, each step confirmed
-      return locked(note.id, function () {
-        put(DEL + note.id, { id: note.id, deleted: new Date().toISOString() });
-        del(NOTE + note.id);
-        return { outcome: 'deleted' };
-      });
-    },
-    pictureUrl: function (note) { return note.picture || ''; },
-    usage: function () {                                                              // everything the kit keeps on this device, not just notes
-      var s = ls(), bytes = 0; if (s) for (var i = 0; i < s.length; i++) { var k = s.key(i); if (k && k.indexOf('feedbackkit-') === 0) bytes += (k.length + (s.getItem(k) || '').length) * 2; }
-      return Promise.resolve('Using ' + (bytes / 1048576).toFixed(2) + ' MB on this device (storage limit not available)');
+    deleted: function () {
+      var s = ls(); if (!s) return Promise.resolve([]);
+      var ids = [], d;
+      try { d = JSON.parse(s.getItem('feedbackkit-deleted-' + APP) || 'null'); } catch (e) { d = null; }
+      if (Array.isArray(d)) d.forEach(function (m) { if (m && m.id) ids.push(m.id); });
+      keys('feedbackkit-del-' + APP + '-').forEach(function (k) { ids.push(k.slice(('feedbackkit-del-' + APP + '-').length)); });
+      return Promise.resolve(ids);
     }
   };
   global.FeedbackKit.addPlatform({
@@ -1468,7 +2066,7 @@ window.FeedbackKitSettings = (function () {
     make: function () {
       return {
         name: 'this browser only',
-        store: store,
+        store: global.FeedbackKitRevStore.make({ settings: S, records: records, pictures: pictures, legacy: legacy }),
         isOwner: function () { return Promise.resolve(S.allowWithoutIdentityCheck === true); },
         saveFile: function (name, data) {
           var a = document.createElement('a');

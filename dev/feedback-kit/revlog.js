@@ -209,8 +209,8 @@
     }
 
     // New note: placeholder first (A2), then the first change.
-    function createNote(state) {
-      var id = newNoteId();
+    function createNote(state, noteId) {
+      var id = noteId || newNoteId();
       return Promise.all([seal({ kind: 'ph', note: id }), prepareChange(id, state, null)]).then(function (r) {
         return { noteId: id, placeholder: { name: 'ph-' + id, text: r[0].text }, change: r[1] };
       });
@@ -261,7 +261,9 @@
         var names = nv.approvedForCleanup.map(function (id) { return 'chg-' + noteId + '-' + id; });
         if (nv.placeholder) names.push('ph-' + noteId);
         var done = 0, failed = [];
-        return names.reduce(function (c, n) { return c.then(function () { return adapter.del(n).then(function () { done++; }, function () { failed.push(n); }); }); }, Promise.resolve())
+        return names.reduce(function (c, n) { return c.then(function () {               // each removal confirmed by reading back
+          return adapter.del(n).then(function () { return adapter.get(n); }).then(function (still) { if (still === null) done++; else failed.push(n); }, function () { failed.push(n); });
+        }); }, Promise.resolve())
           .then(function () { return { done: done, left: failed.length, held: nv.held.length }; });
       });
     }
@@ -287,7 +289,8 @@
               if (!nv || !nv.current || nv.current.id !== clean.body.id) throw err('not proved', 'the clean copy does not stand on its own yet; originals kept');
               stage = 'remove';
               var done = 0, left = [];
-              return coversIds.reduce(function (c, id) { return c.then(function () { return adapter.del('chg-' + view.id + '-' + id).then(function () { done++; }, function () { left.push(id); }); }); }, Promise.resolve())
+              return coversIds.reduce(function (c, id) { return c.then(function () { var nm = 'chg-' + view.id + '-' + id;
+                return adapter.del(nm).then(function () { return adapter.get(nm); }).then(function (still) { if (still === null) done++; else left.push(id); }, function () { left.push(id); }); }); }, Promise.resolve())
                 .then(function () { return { removal: remBody.id, removed: done, outstanding: left, complete: left.length === 0 }; });
             });
           });
@@ -322,7 +325,10 @@
           if (waiting[c.change]) return 'unfinished';
           if (nv && nv.deleted) return 'superseded';
           if (st.abandoned[c.change]) return 'abandoned';
-          if (nv && nv.heads.some(function (h) { return h.id === c.change || (h.state && h.state.pictureId && h.state.pictureId !== p && h.state.pictureChange === c.change); })) return 'superseded';
+          // superseded only when the note's current version already uses a DIFFERENT picture for that change (a duplicate upload);
+          // a claim whose link may still be in progress (no picture on the current version yet) stays unfinished
+          if (nv && nv.status === 'ok' && nv.current && nv.current.state && nv.current.state.pictureId && nv.current.state.pictureId !== p &&
+              (nv.current.id === c.change || nv.current.state.pictureChange === c.change)) return 'superseded';
           return 'unfinished';
         });
         out[p] = cls.indexOf('unfinished') >= 0 ? 'unfinished' : cls[0];
