@@ -315,12 +315,29 @@
     view.appendChild(el('h3', null, 'Saved notes'));
     var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
     platform.store.usage().then(function (s) { use.textContent = s; });
+    var out = el('div', { class: 'fk-msg', role: 'status' });
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
       var src = platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
-      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + (n.status === 'waiting' ? 'Waiting' : n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
+      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
+      if (n.status === 'fixed in development') {                                     // LOOP-004, LOOP-011
+        var answer = function (yes) {
+          var c = JSON.parse(JSON.stringify(n)), now = isoLocal(new Date());
+          c.status = yes ? 'done' : 'waiting';
+          c.confirmed = yes ? 'yes, fixed' : 'not fixed';
+          c.revision = (c.revision || 1) + 1;
+          c.history = (n.history || []).concat([                                      // LOOP-007, LOOP-024: add only, never rewrite
+            { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: c.confirmed },
+            { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: c.status }]);
+          platform.store.save(c).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
+            out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
+          });
+        };
+        row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));
+        row.appendChild(el('button', { onclick: function () { answer(false); } }, 'Not fixed'));
+      }
       row.appendChild(el('button', { onclick: function () {
         ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
           if (!y) return;
@@ -329,7 +346,6 @@
       } }, 'Delete'));
       view.appendChild(row);
     });
-    var out = el('div', { class: 'fk-msg', role: 'status' });
     view.appendChild(el('button', { onclick: function () { exportAll(out); } }, 'Export all notes'));
     view.appendChild(el('button', { onclick: function () { copyAll(out); } }, 'Copy all notes'));
     view.appendChild(el('button', { onclick: function () { view.remove(); } }, 'Back'));

@@ -60,6 +60,11 @@ const mock = (owner) => `
   await p.click('text=Export all notes'); await p.waitForTimeout(500);
   const ex = await p.evaluate(() => __mock.saved.map(s => ({ f: s.filename, notes: JSON.parse(s.data).notes.length })));
   ok('Export goes through the download permission', ex.length === 1 && ex[0].notes === 1, JSON.stringify(ex));
+  await p.evaluate(async () => { const k = [...__mock.docs.keys()][0]; const v = __mock.docs.get(k); v.status = 'fixed in development'; v.history.push({ who: 'Claude', field: 'status', action: 'changed' }); });
+  await p.click('#fk-saved button:has-text("Back")'); await p.click('text=Saved notes'); await p.waitForSelector('text=Yes, fixed');
+  await p.click('text=Yes, fixed'); await p.waitForTimeout(400);
+  const conf = await p.evaluate(() => { const v = [...__mock.docs.values()][0]; return { status: v.status, confirmed: v.confirmed, history: v.history.length, first: v.history[0].action }; });
+  ok('Owner confirms a fix from the app, history added to, not rewritten', conf.status === 'done' && conf.confirmed === 'yes, fixed' && conf.history === 4 && conf.first === 'created', JSON.stringify(conf));
   await p.click('#fk-saved button:has-text("Delete")'); await p.click('button:has-text("Delete") >> nth=-1');
   await p.waitForTimeout(400);
   const del = await p.evaluate(() => ({ n: __mock.docs.size, pics: __mock.blobs.size }));

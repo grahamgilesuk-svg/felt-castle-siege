@@ -1137,7 +1137,9 @@
     pendingResult: null,
     roundOver: false,
     cam: { x: 0, y: 0, s: 1 },
-    camSettled: false
+    camSettled: false,
+    camReturn: null,
+    camWasFlying: false
   };
 
   var rngSeed = 987654321;
@@ -1444,6 +1446,8 @@
     ui.cam.s = 1;
     ui.cam.x = 0;
     ui.cam.y = 0;
+    ui.camReturn = null;
+    ui.camWasFlying = false;
     world.reset(index);
     ui.particles.length = 0;
     ui.floats.length = 0;
@@ -1550,8 +1554,27 @@
   function updateCamera(dt) {
     var target = { x: 0, y: 0, s: 1 };
     var proj = world.projectile;
+    // When a shot ends, glide back to the normal view over 1.2 seconds, starting and finishing
+    // gently, in place of a quick snap (the owner's live test, 18 Dec 2026: "Reset is too quick").
+    var flying = world.state === 'FLYING';
+    if (!flying && ui.camWasFlying && !ui.reducedMotion &&
+        (ui.cam.s !== 1 || ui.cam.x !== 0 || ui.cam.y !== 0)) {
+      ui.camReturn = { x: ui.cam.x, y: ui.cam.y, s: ui.cam.s, t: 0 };
+    }
+    ui.camWasFlying = flying;
+    if (flying) ui.camReturn = null;
+    if (ui.camReturn) {
+      var r = ui.camReturn;
+      r.t += dt;
+      var u = Math.min(1, r.t / 1.2), e = u * u * (3 - 2 * u);
+      ui.cam.x = r.x * (1 - e);
+      ui.cam.y = r.y * (1 - e);
+      ui.cam.s = r.s + (1 - r.s) * e;
+      if (u >= 1) { ui.camReturn = null; ui.cam.x = 0; ui.cam.y = 0; ui.cam.s = 1; }
+      return;
+    }
     // Once the boulder starts hitting the castle, hold the normal view unless the boulder leaves it
-    // by more than 40px, so small bounces do not make the camera zoom in and out (Graham's live
+    // by more than 40px, so small bounces do not make the camera zoom in and out (the owner's live
     // test, 18 Dec 2026: "it seems to wobble like left right ... trying to get the focus correct").
     var settledHere = ui.camSettled && proj.x > -40 && proj.x < World.width + 40 && proj.y > -40;
     if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion && !settledHere) {
@@ -1576,7 +1599,7 @@
     var vhNow = World.height / ui.cam.s;
     var outNow = Math.max(ui.cam.x - proj.x, proj.x - (ui.cam.x + vwNow),
       ui.cam.y - proj.y, proj.y - (ui.cam.y + vhNow), 0);
-    if (proj.alive && outNow > 40) {
+    if (flying && proj.alive && outNow > 40) {
       ui.cam.s = target.s;
       ui.cam.x = target.x;
       ui.cam.y = target.y;
@@ -3101,12 +3124,29 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     view.appendChild(el('h3', null, 'Saved notes'));
     var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
     platform.store.usage().then(function (s) { use.textContent = s; });
+    var out = el('div', { class: 'fk-msg', role: 'status' });
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
       var src = platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
-      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + (n.status === 'waiting' ? 'Waiting' : n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
+      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
+      if (n.status === 'fixed in development') {                                     // LOOP-004, LOOP-011
+        var answer = function (yes) {
+          var c = JSON.parse(JSON.stringify(n)), now = isoLocal(new Date());
+          c.status = yes ? 'done' : 'waiting';
+          c.confirmed = yes ? 'yes, fixed' : 'not fixed';
+          c.revision = (c.revision || 1) + 1;
+          c.history = (n.history || []).concat([                                      // LOOP-007, LOOP-024: add only, never rewrite
+            { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: c.confirmed },
+            { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: c.status }]);
+          platform.store.save(c).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
+            out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
+          });
+        };
+        row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));
+        row.appendChild(el('button', { onclick: function () { answer(false); } }, 'Not fixed'));
+      }
       row.appendChild(el('button', { onclick: function () {
         ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
           if (!y) return;
@@ -3115,7 +3155,6 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       } }, 'Delete'));
       view.appendChild(row);
     });
-    var out = el('div', { class: 'fk-msg', role: 'status' });
     view.appendChild(el('button', { onclick: function () { exportAll(out); } }, 'Export all notes'));
     view.appendChild(el('button', { onclick: function () { copyAll(out); } }, 'Copy all notes'));
     view.appendChild(el('button', { onclick: function () { view.remove(); } }, 'Back'));

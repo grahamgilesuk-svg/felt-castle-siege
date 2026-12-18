@@ -59,7 +59,9 @@
     pendingResult: null,
     roundOver: false,
     cam: { x: 0, y: 0, s: 1 },
-    camSettled: false
+    camSettled: false,
+    camReturn: null,
+    camWasFlying: false
   };
 
   var rngSeed = 987654321;
@@ -366,6 +368,8 @@
     ui.cam.s = 1;
     ui.cam.x = 0;
     ui.cam.y = 0;
+    ui.camReturn = null;
+    ui.camWasFlying = false;
     world.reset(index);
     ui.particles.length = 0;
     ui.floats.length = 0;
@@ -472,8 +476,27 @@
   function updateCamera(dt) {
     var target = { x: 0, y: 0, s: 1 };
     var proj = world.projectile;
+    // When a shot ends, glide back to the normal view over 1.2 seconds, starting and finishing
+    // gently, in place of a quick snap (the owner's live test, 18 Dec 2026: "Reset is too quick").
+    var flying = world.state === 'FLYING';
+    if (!flying && ui.camWasFlying && !ui.reducedMotion &&
+        (ui.cam.s !== 1 || ui.cam.x !== 0 || ui.cam.y !== 0)) {
+      ui.camReturn = { x: ui.cam.x, y: ui.cam.y, s: ui.cam.s, t: 0 };
+    }
+    ui.camWasFlying = flying;
+    if (flying) ui.camReturn = null;
+    if (ui.camReturn) {
+      var r = ui.camReturn;
+      r.t += dt;
+      var u = Math.min(1, r.t / 1.2), e = u * u * (3 - 2 * u);
+      ui.cam.x = r.x * (1 - e);
+      ui.cam.y = r.y * (1 - e);
+      ui.cam.s = r.s + (1 - r.s) * e;
+      if (u >= 1) { ui.camReturn = null; ui.cam.x = 0; ui.cam.y = 0; ui.cam.s = 1; }
+      return;
+    }
     // Once the boulder starts hitting the castle, hold the normal view unless the boulder leaves it
-    // by more than 40px, so small bounces do not make the camera zoom in and out (Graham's live
+    // by more than 40px, so small bounces do not make the camera zoom in and out (the owner's live
     // test, 18 Dec 2026: "it seems to wobble like left right ... trying to get the focus correct").
     var settledHere = ui.camSettled && proj.x > -40 && proj.x < World.width + 40 && proj.y > -40;
     if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion && !settledHere) {
@@ -498,7 +521,7 @@
     var vhNow = World.height / ui.cam.s;
     var outNow = Math.max(ui.cam.x - proj.x, proj.x - (ui.cam.x + vwNow),
       ui.cam.y - proj.y, proj.y - (ui.cam.y + vhNow), 0);
-    if (proj.alive && outNow > 40) {
+    if (flying && proj.alive && outNow > 40) {
       ui.cam.s = target.s;
       ui.cam.x = target.x;
       ui.cam.y = target.y;
