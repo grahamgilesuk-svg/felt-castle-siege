@@ -256,7 +256,7 @@
                 return lasting(entry);
               });
             });
-        }).then(function (keptMine) { return { outcome: 'deleted', held: v ? (v.held || []).length : 0, kept: mine ? keptMine === true : true }; });
+        }).then(function (keptMine) { return { outcome: 'deleted', held: v ? (v.held || []).length : 0, kept: mine ? keptMine === true : null }; });   // kept speaks only about a copy that waited on this device
       }).catch(function (e) { throw mapErr(e); });
     }
 

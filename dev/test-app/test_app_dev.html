@@ -322,6 +322,11 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
   }
   var failedHere = {};                                                            // refusals remembered even when the device can't record them (25b)
   function queueMark(id, failed) { failedHere[id] = failed; try { var e = JSON.parse(global.localStorage.getItem(QPRE + id)); if (e) { e.failed = failed; global.localStorage.setItem(QPRE + id, JSON.stringify(e)); } } catch (e) {} }
+  function plain(note) { var o = {}; Object.keys(note || {}).forEach(function (k) { if (k.indexOf('__') !== 0) o[k] = note[k]; }); return JSON.stringify(o); }
+  function queueDropSame(note) {                                                  // drop only the exact waiting copy that was confirmed, never newer words
+    try { var e = JSON.parse(global.localStorage.getItem(QPRE + note.id)); if (e && plain(e.note) === plain(note)) queueDrop(note.id); } catch (x) {}
+  }
+  function dropIfKept(n, res) { if (n && n.__queued && res && res.kept === true) queueDropSame(n); }   // never discard a waiting note without another lasting copy of it (K04a)
   function queueDrop(id) { try { global.localStorage.removeItem(QPRE + id); } catch (e) {} }
   function withTimeout(pr, ms) {
     var timer;
@@ -338,8 +343,8 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
         return c.then(function () {
           // A retry goes through the store's guarded save, which never replaces a copy already
           // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
-          return withTimeout(platform.store.save(e.note), SAVE_MS).then(function () { queueDrop(e.note.id); }, function (err) {
-            if (err && err.code === 'deleted' && err.kept === true) queueDrop(e.note.id);   // SAV-019; only once the kit holds a lasting copy
+          return withTimeout(platform.store.save(e.note), SAVE_MS).then(function () { queueDropSame(e.note); }, function (err) {
+            if (err && err.code === 'deleted' && err.kept === true) queueDropSame(e.note);   // SAV-019; only once the kit holds a lasting copy
             else if (!isTemporary(err)) queueMark(e.note.id, (err && (err.code || err.message)) || 'refused');   // stop retrying a permanent refusal
           });
         });
@@ -875,7 +880,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
         if (!y) return;
         var done = 0, partly = 0;
-        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function (res) { done++; if (!res || res.kept !== false) queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; partly++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function (res) { done++; dropIfKept(n, res); }, function (e) { if (e && e.code === 'partial') { done++; partly++; } }); }); }, Promise.resolve()).then(function () {
           updateBadge(); view.remove();
           var tail = partly ? ' ' + partly + (partly === 1 ? ' of them still has' : ' of them still have') + ' a picture or stored record to remove; it will be tried again.' : '';
           showSaved((done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.') + tail);   // SAV-021
@@ -1071,8 +1076,8 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     acts.appendChild(el('button', { onclick: function () {
       ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
         if (!y) return;
-        platform.store.remove(n).then(function (res) { if (!res || res.kept !== false) queueDrop(n.id); updateBadge(); view.remove(); showSaved(res && res.kept === false ? 'Deleted. A copy is kept on this device because there was no room to file it for review.' : 'Deleted.'); }, function (err) {   // SAV-013: the waiting copy goes only once another lasting copy exists
-          if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.'); return; }
+        platform.store.remove(n).then(function (res) { dropIfKept(n, res); updateBadge(); view.remove(); showSaved(n.__queued && !(res && res.kept === true) ? 'Deleted. A copy is kept on this device and listed for your review.' : 'Deleted.'); }, function (err) {   // SAV-013: the waiting copy goes only once another lasting copy exists
+          if (err && err.code === 'partial') { updateBadge(); view.remove(); showSaved(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.'); return; }
           out.textContent = 'This note couldn\'t be deleted (' + (err && (err.code || err.message)) + '). Nothing was removed; please try again.';
         });
       });
@@ -1898,7 +1903,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
                 return lasting(entry);
               });
             });
-        }).then(function (keptMine) { return { outcome: 'deleted', held: v ? (v.held || []).length : 0, kept: mine ? keptMine === true : true }; });
+        }).then(function (keptMine) { return { outcome: 'deleted', held: v ? (v.held || []).length : 0, kept: mine ? keptMine === true : null }; });   // kept speaks only about a copy that waited on this device
       }).catch(function (e) { throw mapErr(e); });
     }
 
