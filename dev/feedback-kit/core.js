@@ -161,7 +161,7 @@
           // A retry goes through the store's guarded save, which never replaces a copy already
           // stored at the same or a higher revision, so an old queued copy can't overwrite a newer note.
           return withTimeout(platform.store.save(e.note), SAVE_MS).then(function () { queueDrop(e.note.id); }, function (err) {
-            if (err && err.code === 'deleted') queueDrop(e.note.id);                  // SAV-019
+            if (err && err.code === 'deleted' && err.kept === true) queueDrop(e.note.id);   // SAV-019; only once the kit holds a lasting copy
             else if (!isTemporary(err)) queueMark(e.note.id, (err && (err.code || err.message)) || 'refused');   // stop retrying a permanent refusal
           });
         });
@@ -673,7 +673,8 @@
       if (hl.incomplete) view.appendChild(el('p', { class: 'fk-warn' }, 'Storage couldn\'t be read completely, so notes are not shown until it can be. Nothing has been removed.'));
       if (hl.withheld && hl.withheld.length) view.appendChild(el('p', { class: 'fk-warn' }, hl.withheld.length + (hl.withheld.length === 1 ? ' note is' : ' notes are') + ' hidden until its stored history checks out. Nothing has been removed.'));
       if (hl.moveProblem) view.appendChild(el('p', { class: 'fk-warn' }, hl.moveProblem));
-      var heldN = (hl.held || []).length + (hl.onDevice || []).length;                 // versions kept on this device count too (K03)
+      var goneIds = {}; (hl.deleted || []).forEach(function (id) { goneIds[id] = true; });
+      var heldN = (hl.held || []).length + (hl.onDevice || []).length + queueAll().filter(function (e) { return goneIds[e.note.id]; }).length;   // versions kept on this device count too (K03, K04a)
       if (heldN) view.appendChild(el('button', { onclick: function () { showHeld(view, out); } }, heldN + (heldN === 1 ? ' change is' : ' changes are') + ' held for your review'));
     }
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
@@ -696,7 +697,7 @@
       ask(view, 'Clear ' + oldDone.length + ' finished notes and their pictures? This can\'t be undone.', 'Clear', 'Cancel').then(function (y) {   // SAV-016
         if (!y) return;
         var done = 0, partly = 0;
-        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function () { done++; queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; partly++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
+        oldDone.reduce(function (c, n) { return c.then(function () { return platform.store.remove(n).then(function (res) { done++; if (!res || res.kept !== false) queueDrop(n.id); }, function (e) { if (e && e.code === 'partial') { done++; partly++; queueDrop(n.id); } }); }); }, Promise.resolve()).then(function () {
           updateBadge(); view.remove();
           var tail = partly ? ' ' + partly + (partly === 1 ? ' of them still has' : ' of them still have') + ' a picture or stored record to remove; it will be tried again.' : '';
           showSaved((done === oldDone.length ? 'Cleared ' + done + ' notes.' : 'Cleared ' + done + ' of ' + oldDone.length + ' notes. ' + (oldDone.length - done) + ' couldn\'t be cleared; please try again.') + tail);   // SAV-021
@@ -714,6 +715,8 @@
   }
   function showHeld(view, out) {
     platform.store.heldChanges().then(function (items) {
+      var hl = platform.store.health ? platform.store.health() : {}, gone = {}; (hl.deleted || []).forEach(function (id) { gone[id] = true; });
+      queueAll().forEach(function (e) { if (gone[e.note.id]) items.push({ note: e.note.id, why: 'kept on this device; the note was deleted', state: e.note, at: e.queued }); });   // copies the screen still holds
       var box = el('div', { id: 'fk-held' });
       box.appendChild(el('h3', null, 'Changes held for your review'));
       box.appendChild(el('p', { class: 'fk-small' }, 'These changes were made somewhere you couldn\'t see when you deleted a note or removed a detail. They are kept, not shown in the list, and not sent to the developer AI.'));
@@ -890,7 +893,7 @@
     acts.appendChild(el('button', { onclick: function () {
       ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
         if (!y) return;
-        platform.store.remove(n).then(function () { queueDrop(n.id); updateBadge(); view.remove(); showSaved('Deleted.'); }, function (err) {   // SAV-013: confirmed before the queued copy goes
+        platform.store.remove(n).then(function (res) { if (!res || res.kept !== false) queueDrop(n.id); updateBadge(); view.remove(); showSaved(res && res.kept === false ? 'Deleted. A copy is kept on this device because there was no room to file it for review.' : 'Deleted.'); }, function (err) {   // SAV-013: the waiting copy goes only once another lasting copy exists
           if (err && err.code === 'partial') { queueDrop(n.id); updateBadge(); view.remove(); showSaved(err.message.charAt(0).toUpperCase() + err.message.slice(1) + '.'); return; }
           out.textContent = 'This note couldn\'t be deleted (' + (err && (err.code || err.message)) + '). Nothing was removed; please try again.';
         });

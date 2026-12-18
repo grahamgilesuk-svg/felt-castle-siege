@@ -100,6 +100,7 @@
       return out;
     }
     function keep(entry) { if (lput(entry.key, entry)) { delete memOut[entry.key]; return true; } memOut[entry.key] = entry; return false; }
+    function lasting(entry) { return !!(entry && entry.key && lget(entry.key)); }   // survives a reload
     function drop(entry) { ldel(entry.key); delete memOut[entry.key]; }
     // Entries prepared by kit 0.4 named a change without its fingerprint; the exact bytes are kept and the right name worked out again.
     function normalise(rec) {
@@ -171,13 +172,19 @@
     }
     function saveOne(note) {
       var st = stateOf(note);
-      return read().then(function (stt) {
+      return read().catch(function (e) {                          // R1 even when storage can't be read at all (K02a)
+        return prepareOnce(note.id, st, function () { return engine.createNote(st, note.id); }, true).then(function (entry) {
+          entry.status = 'waiting'; keep(entry); e.kept = lasting(entry); throw e;
+        }, function () { e.kept = false; throw e; });
+      }).then(function (stt) {
         var v = stt.notes[note.id];
         // R1: whatever happens next, this version is kept on the device first (K04)
         if (!stt.complete || (v && v.deleted)) {
           return prepareOnce(note.id, st, function () { return engine.createNote(st, note.id); }, true).then(function (entry) {
-            if (!stt.complete) { entry.status = 'waiting'; keep(entry); throw err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device'); }
-            entry.status = 'held: note deleted'; keep(entry); throw err('deleted', 'this note was deleted; this version is kept on this device for review');
+            var e2;
+            if (!stt.complete) { entry.status = 'waiting'; keep(entry); e2 = err('temporary', 'Storage can\'t be read completely yet; the note is kept on this device'); }
+            else { entry.status = 'held: note deleted'; keep(entry); e2 = err('deleted', 'this note was deleted; this version is kept on this device for review'); }
+            e2.kept = lasting(entry); throw e2;                    // the screen keeps its own waiting copy unless this one lasts (K04a)
           });
         }
         if (v && v.changes > 0) {
@@ -238,10 +245,18 @@
         return closing.then(function () {
           if (!mine) return;
           // Deleting destroys nothing (S-38): the copy that only waited here is kept, marked, and listed for review (K02).
-          return Promise.all(outboxAll().filter(function (e) { return e.note === note.id && e.change; }).map(function (e) {
-            e.status = 'held: deleted by you before it was saved'; keep(e);
-          }));
-        }).then(function () { return { outcome: 'deleted', held: v ? (v.held || []).length : 0 }; });
+          // If the kit has no copy of its own yet, it makes one first (K02a).
+          var want = content(mine);
+          var mineHere = outboxAll().filter(function (e) { return e.note === note.id && e.change; });
+          return Promise.all(mineHere.map(function (e) { return RL.unseal(e.change.name || '', e.change.text).then(function (u) { return u.ok && content(u.body.state) === want ? e : null; }); }))
+            .then(function (found) {
+              var ready = found.filter(Boolean).length ? Promise.resolve(found.filter(Boolean)[0]) : prepareOnce(note.id, mine, function () { return engine.createNote(mine, note.id); }, true);
+              return ready.then(function (entry) {
+                mineHere.concat([entry]).forEach(function (e) { e.status = 'held: deleted by you before it was saved'; keep(e); });
+                return lasting(entry);
+              });
+            });
+        }).then(function (keptMine) { return { outcome: 'deleted', held: v ? (v.held || []).length : 0, kept: mine ? keptMine === true : true }; });
       }).catch(function (e) { throw mapErr(e); });
     }
 
