@@ -6,6 +6,7 @@
   var S = global.FeedbackKitSettings || {};
   if (S.developmentFlag !== true) return;                      // GEN-001
   var KIT_VERSION = '0.1-probe';
+  var OWNER = 'Owner';                                                           // no personal name anywhere in the kit
   var NOTE_LIMIT = 2000;
   var KEY = 'feedbackkit-notes-' + (S.appId || 'app');
   var DRAFT_KEY = 'feedbackkit-draft-' + (S.appId || 'app');
@@ -137,24 +138,24 @@
     }
     return { fromStep: g.frozenStep, steps: steps, boulderEvery30Steps: out, events: ev.slice(0, 40), finalState: w.state, score: w.score };
   }
-  var CHAT_RULES = 'You are helping Graham, who is not a programmer, while he plays a development copy of his web game. ' +
-    'The game is frozen at the moment he pressed the feedback button. You are shown the frozen picture and the game\'s numbers (JSON). ' +
+  var CHAT_RULES = 'You are helping the owner of this app, who may not be a programmer, while they use a development copy of it. ' +
+    'The game is frozen at the moment they pressed the feedback button. You are shown the frozen picture and the game\'s numbers (JSON). ' +
     'The picture shows the game area only, not the score panel and buttons below it. ' +
     'Answer in plain British English, briefly, with no jargon, in connected sentences. Say what you think is happening and why, using the numbers. ' +
     'You can run the game\'s own rules forward from this moment with the simulate_ahead tool, which is exact. ' +
-    'You cannot change the game\'s code: when something needs fixing, say plainly what the fix would be, and that it will be made in his next Claude chat, which reads this conversation. ' +
+    'You cannot change the game\'s code: when something needs fixing, say plainly what the fix would be, and that it will be made in their next Claude chat, which reads this conversation. ' +
     'Never claim you have fixed anything.';
   function askClaude(question, log, input, sendBtn) {
     session.chat = session.chat || [];
-    session.chat.push({ who: 'Graham', text: question, time: isoLocal(new Date()) });
+    session.chat.push({ who: OWNER, text: question, time: isoLocal(new Date()) });
     var mine = el('div', { class: 'fk-me' }, question); log.appendChild(mine);
     var reply = el('div', { class: 'fk-claude' }, 'Thinking…'); log.appendChild(reply);
     reply.scrollIntoView({ block: 'nearest' });
     input.value = ''; sendBtn.disabled = true;
     var msgs = [{ role: 'user', content: CHAT_RULES + '\n\nGame facts at the frozen moment:\n' + JSON.stringify(gameFacts()) +
-      (noteBox && noteBox.value.trim() ? '\n\nGraham\'s note so far: ' + noteBox.value : '') }];
+      (noteBox && noteBox.value.trim() ? '\n\nThe owner\'s note so far: ' + noteBox.value : '') }];
     msgs.push({ role: 'assistant', content: 'Understood. I have the picture and the numbers. What would you like to know?' });
-    session.chat.slice(0, -1).forEach(function (m) { msgs.push({ role: m.who === 'Graham' ? 'user' : 'assistant', content: m.text }); });
+    session.chat.slice(0, -1).forEach(function (m) { msgs.push({ role: m.who === OWNER ? 'user' : 'assistant', content: m.text }); });
     msgs.push({ role: 'user', content: question });
     var opts = { cache: false, onText: function (u) { reply.textContent = u.text; },
       tools: [{ name: 'simulate_ahead', description: 'Run the game\'s own rules forward from the frozen moment and report the boulder\'s position every 30 steps (120 steps = 1 second) and the events that happen.',
@@ -221,8 +222,9 @@
   }
 
   // ---------- UI ----------
-  var css = '#fk-btn{position:fixed;left:16px;bottom:96px;width:46px;height:46px;border-radius:50%;background:#e8508a;color:#fff;border:2px solid #fff;font:bold 20px sans-serif;z-index:99998;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}' +
+  var css = '#fk-btn{position:fixed;left:16px;bottom:96px;width:56px;height:56px;border-radius:50%;background:#e8508a;color:#fff;border:3px solid #fff;font:bold 24px sans-serif;z-index:99998;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}' +
     '#fk-btn.fk-in{position:absolute;left:auto;right:12px;top:12px;bottom:auto}' +
+    '@media (min-width:700px){#fk-btn{width:64px;height:64px;font-size:28px}}' +
     '#fk-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;border-radius:10px;background:#222;color:#fff;font:12px/20px sans-serif;padding:0 4px}' +
     '#fk-panel{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;font:15px/1.4 -apple-system,Segoe UI,sans-serif;color:#222}' +
     '#fk-box{background:#fffdf8;margin:12px;padding:14px;border-radius:12px;max-width:720px;width:100%}' +
@@ -402,7 +404,7 @@
       pictureStatus: session.capture.result + (session.capture.skipped ? ' (' + session.capture.skipped.join(', ') + ')' : session.capture.reason ? ' (' + session.capture.reason + ')' : ''),
       pictureFlagged: false, drawn: strokes.length > 0,
       waypoint: session.waypoint, game: session.game, chat: session.chat || [], status: 'waiting', reply: '', fixedIn: '',
-      history: [{ date: isoLocal(new Date()), who: 'Graham', field: 'note', action: 'created' }]
+      history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
     };
     store.save(note).then(function () {
       clearDraft();

@@ -58,7 +58,8 @@
     flash: 0,
     pendingResult: null,
     roundOver: false,
-    cam: { x: 0, y: 0, s: 1 }
+    cam: { x: 0, y: 0, s: 1 },
+    camSettled: false
   };
 
   var rngSeed = 987654321;
@@ -471,11 +472,15 @@
   function updateCamera(dt) {
     var target = { x: 0, y: 0, s: 1 };
     var proj = world.projectile;
-    if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion) {
+    // Once the boulder starts hitting the castle, hold the normal view unless the boulder leaves it
+    // by more than 40px, so small bounces do not make the camera zoom in and out (Graham's live
+    // test, 18 Dec 2026: "it seems to wobble like left right ... trying to get the focus correct").
+    var settledHere = ui.camSettled && proj.x > -40 && proj.x < World.width + 40 && proj.y > -40;
+    if (world.state === 'FLYING' && proj.alive && !ui.reducedMotion && !settledHere) {
       var m = 90;
       var lead = 0.35;
       var px = proj.x + proj.vx * lead;
-      var py = proj.y + proj.vy * lead;
+      var py = Math.min(proj.y + proj.vy * lead, World.groundY);   // never aim below the ground
       var x0 = Math.max(-60, Math.min(0, px - m));
       var y0 = Math.max(-430, Math.min(0, py - m));
       var x1 = Math.min(World.width + 760, Math.max(World.width, px + m));
@@ -1547,11 +1552,13 @@
     for (var i = 0; i < events.length; i++) {
       var e = events[i];
       if (e.type === 'launch') {
+        ui.camSettled = false;
         ui.armSwing = 1;
         ui.bandSnap = 1;
         ui.trail.length = 0;
         playTone(180, 0.12, 'square', 0.05);
       } else if (e.type === 'hit') {
+        ui.camSettled = true;
         spawnHitParticles(e.material, e.x, e.y, e.damage);
         playMaterialSound(e.material);
       } else if (e.type === 'destroy') {
