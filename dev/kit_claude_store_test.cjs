@@ -3,12 +3,13 @@ const { chromium } = require('playwright');
 const mock = (owner) => `
 (() => {
   const docs = new Map(), blobs = new Map(); let n = 0;
+  const flags = { failSet: false, failUpload: false, leases: 0 };
   const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
   const db = {
-    doc: (p) => ({ set: async (v) => { JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+    doc: (p) => ({ acquire: async () => { flags.leases++; return { acquired: true }; }, set: async (v) => { if (flags.failSet) throw { code: 'unavailable', message: 'offline' }; JSON.stringify(v); docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
     collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) })
   };
-  const assets = { upload: async (b) => { const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id, sizeBytes: b.size, contentType: b.type }; },
+  const assets = { upload: async (b) => { if (flags.failUpload) throw { code: 'unavailable', message: 'offline' }; const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id, sizeBytes: b.size, contentType: b.type }; },
     delete: async (id) => ({ deleted: blobs.delete(id) }), list: async () => ({ assets: [], usage: { bytes: [...blobs.values()].reduce((s, b) => s + b.size, 0), maxBytes: 100 * 1048576, files: blobs.size, maxFiles: 1000 } }) };
   const saved = [];
   const downloads = { save: async (r) => { saved.push(r); return { status: 'saved' }; } };
@@ -23,7 +24,7 @@ const mock = (owner) => `
   };
   sample.limits = async () => ({ images: true });
   window.__calls = calls;
-  window.__mock = { docs, blobs, saved };
+  window.__mock = { docs, blobs, saved, flags };
   const realFetch = window.fetch.bind(window);                                     // the page serves stored pictures at /_blob/<id>
   window.fetch = (u, o) => { const id = String(u).split('/_blob/')[1]; return id && blobs.has(id) ? Promise.resolve(new Response(blobs.get(id))) : realFetch(u, o); };
   window.claude = { use: (name) => new Promise(r => setTimeout(() => r({ db, assets, downloads, user, sample }[name] || null), 50)) };
@@ -75,10 +76,47 @@ const mock = (owner) => `
   ok('Owner confirms a fix from the app, history added to, not rewritten', conf.status === 'done' && conf.confirmed === 'yes, fixed' && conf.history === 4 && conf.first === 'created' && conf.reply === 'changed on another device', JSON.stringify(conf));
   await p.click('#fk-saved button:has-text("Delete")'); await p.click('button:has-text("Delete") >> nth=-1');
   await p.waitForTimeout(400);
-  const del = await p.evaluate(() => ({ n: __mock.docs.size, pics: __mock.blobs.size }));
-  ok('Delete asks in the panel, then removes the note and its picture', del.n === 0 && del.pics === 0, JSON.stringify(del));
-  const rs = await p.evaluate(async () => { const m = await FeedbackKit.restoreZip(window.__zip); const v = [...__mock.docs.values()][0]; return { m, n: __mock.docs.size, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, chat: v && v.chat.length }; });
-  ok('Restore puts the note back in the page store and its picture back in the picture store', rs.n === 1 && rs.pics === 1 && !!rs.pictureId && rs.chat === 4 && /^Restored 1 notes/.test(rs.m), JSON.stringify(rs));
+  const del = await p.evaluate(() => ({ n: [...__mock.docs.keys()].filter(k => !k.includes('/del-')).length, markers: [...__mock.docs.keys()].filter(k => k.includes('/del-')).length, pics: __mock.blobs.size }));
+  ok('Delete asks in the panel, then removes the note and its picture', del.n === 0 && del.markers === 1 && del.pics === 0, JSON.stringify(del));
+  const rd = await p.evaluate(async () => { const m = await FeedbackKit.restoreZip(window.__zip); return { m, n: [...__mock.docs.values()].filter(x => !x.deletedMarker).length }; });
+  ok('Restore never brings back a deleted note, and says so', rd.n === 0 && /1 had been deleted, so weren't brought back\.$/.test(rd.m), rd.m);
+  const rs = await p.evaluate(async () => { __mock.docs.clear(); __mock.blobs.clear(); const m = await FeedbackKit.restoreZip(window.__zip); const v = [...__mock.docs.values()].find(x => !x.deletedMarker); return { m, n: [...__mock.docs.values()].filter(x => !x.deletedMarker).length, pics: __mock.blobs.size, pictureId: v && v.pictureId, status: v && v.pictureStatus, chat: v && v.chat.length }; });
+  ok('Restore into a fresh copy puts the note back in the page store and its picture in the picture store', rs.n === 1 && rs.pics === 1 && !!rs.pictureId && rs.chat === 4 && /^Restored 1 notes/.test(rs.m), JSON.stringify(rs));
+  // Saving when things go wrong (SAV-004, SAV-012, SAV-014, SAV-017, SAV-019, SAV-023, SAV-025).
+  await p.evaluate(() => { __mock.flags.failSet = true; });
+  await p.click('#fk-saved button:has-text("Back")');
+  await p.fill('#fk-note', 'Written while the connection was down.');
+  await p.click('#fk-box > button:has-text("Save note")'); await p.waitForTimeout(500);
+  const q1 = await p.evaluate(() => ({ msg: document.querySelector('#fk-box > .fk-msg[role=status]').textContent, queued: FeedbackKit.queued().length, docs: [...__mock.docs.keys()].filter(k => !k.includes('/del-')).length }));
+  ok('No connection: the note is kept on the device and says so', q1.queued === 1 && /^Waiting to save\. The note is kept on this device/.test(q1.msg), JSON.stringify(q1));
+  await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
+  ok('Saved notes shows it as waiting to save', await p.locator('#fk-saved >> text=Waiting to save').count() === 1);
+  await p.evaluate(async () => { __mock.flags.failSet = false; await FeedbackKit.retryNow(); });
+  const q2 = await p.evaluate(() => ({ queued: FeedbackKit.queued().length, saved: [...__mock.docs.values()].some(v => v.note === 'Written while the connection was down.'), open: !!document.getElementById('fk-panel') }));
+  ok('Connection back: it saves by itself, leaves the device and the panel is untouched', q2.queued === 0 && q2.saved && q2.open, JSON.stringify(q2));
+  await p.click('#fk-saved button:has-text("Back")'); await p.click('#fk-box > button:has-text("Close")');
+  // A picture that can't upload yet stays pending, with a device copy, then uploads on the next try.
+  await p.evaluate(() => { __mock.flags.failUpload = true; });
+  await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
+  await p.fill('#fk-note', 'Picture upload interrupted.');
+  await p.click('#fk-box > button:has-text("Save note")'); await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 5000 });
+  const pp = await p.evaluate(() => { const v = [...__mock.docs.values()].find(x => x.note === 'Picture upload interrupted.'); return { id: v.id, status: v.pictureStatus, pid: v.pictureId, copy: !!JSON.parse(localStorage.getItem('feedbackkit-pics-felt-castle-siege') || '{}')[v.id] }; });
+  ok('Picture upload interrupted: note saved, picture "pending", copy kept on the device', pp.status === 'pending' && !pp.pid && pp.copy, JSON.stringify(pp));
+  await p.evaluate(async () => { __mock.flags.failUpload = false; await FeedbackKit.retryNow(); });
+  const pp2 = await p.evaluate((id) => { const v = __mock.docs.get('devnotes/' + id); return { status: v.pictureStatus, pid: v.pictureId, copy: !!JSON.parse(localStorage.getItem('feedbackkit-pics-felt-castle-siege') || '{}')[id] }; }, pp.id);
+  ok('Next try uploads it, restores its true status and removes the device copy', !!pp2.pid && /known incomplete/.test(pp2.status) && !pp2.copy, JSON.stringify(pp2));
+  // A deleted note can't come back from an old queued copy.
+  await p.click('#fk-btn'); await p.waitForSelector('#fk-panel'); await p.click('text=Saved notes'); await p.waitForSelector('#fk-saved');
+  await p.locator('#fk-saved .fk-row', { hasText: 'Picture upload interrupted.' }).locator('button:has-text("Delete")').click();
+  await p.click('button:has-text("Delete") >> nth=-1'); await p.waitForTimeout(400);
+  const res = await p.evaluate(async (id) => {
+    const stale = { appId: 'felt-castle-siege', queued: 'x', note: { format: '1', id, revision: 1, created: '2026-12-18T00:00:00+00:00', note: 'stale copy', waypoint: { screen: 'x' }, status: 'waiting', history: [] } };
+    localStorage.setItem('feedbackkit-queue-felt-castle-siege', JSON.stringify([stale]));
+    await FeedbackKit.retryNow();
+    return { marker: __mock.docs.has('devnotes/del-' + id), back: __mock.docs.has('devnotes/' + id), queued: FeedbackKit.queued().length, listed: (await FeedbackKit.notes()).some(n => n.id === id) };
+  }, pp.id);
+  ok('Deleting leaves a marker, and an old queued copy can\'t bring the note back', res.marker && !res.back && res.queued === 0 && !res.listed, JSON.stringify(res));
+  ok('Changes to a note take the one-writer lease first', await p.evaluate(() => __mock.flags.leases) > 0);
   ok('No page errors', errs.length === 0, errs.join('; '));
   await b.close(); console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
 })();

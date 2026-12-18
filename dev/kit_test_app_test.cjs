@@ -7,7 +7,7 @@ const url = 'file://' + path.join(__dirname, 'test-app', 'test_app_dev.html');
 const mock = `(() => {
   const docs = new Map(), blobs = new Map(); let n = 0;
   const snap = (v) => ({ exists: v !== undefined, data: () => v && JSON.parse(JSON.stringify(v)) });
-  const db = { doc: (p) => ({ set: async (v) => { docs.set(p, JSON.parse(JSON.stringify(v))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
+  const db = { doc: (p) => ({ set: async (v) => { docs.set(p, JSON.parse(JSON.stringify(v))); }, update: async (v) => { docs.set(p, Object.assign({}, docs.get(p), JSON.parse(JSON.stringify(v)))); }, get: async () => snap(docs.get(p)), delete: async () => { docs.delete(p); } }),
     collection: (c) => ({ get: async () => ({ docs: [...docs.entries()].filter(([k]) => k.startsWith(c + '/')).map(([, v]) => snap(v)) }) }) };
   const assets = { upload: async (b) => { const id = 'a' + (++n); blobs.set(id, b); return { id, url: '/_blob/' + id }; }, delete: async (id) => ({ deleted: blobs.delete(id) }), list: async () => ({ usage: { bytes: 1, maxBytes: 1048576 } }) };
   const sample = async (msgs, opts) => { window.__ask = { n: msgs.length, images: (opts.images || []).length, facts: msgs[0].content }; const t = 'The list shows three books.'; opts.onText && opts.onText({ text: t }); return { text: t }; };

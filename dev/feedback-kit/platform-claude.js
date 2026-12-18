@@ -13,66 +13,117 @@
     for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     return new Blob([arr], { type: 'image/jpeg' });
   }
+  var S = global.FeedbackKitSettings || {};
+  var PICS = 'feedbackkit-pics-' + (S.appId || 'app');                          // device copies of pictures not yet stored
+  var HOLDER = 'kit-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  var PERMANENT = ['invalid_argument', 'quota_exceeded', 'revoked', 'not_granted', 'capability_disabled', 'capability_removed', 'transform_error', 'deleted', 'changed elsewhere'];
+  function temporary(err) {                                                     // worth trying again later: the store's own
+    var c = err && err.code;                                                    // codes only, unknown codes counting as
+    return typeof c === 'string' && PERMANENT.indexOf(c) < 0;                   // "unavailable"; an error with no code is a fault
+  }
+  function picsGet() { try { return JSON.parse(global.localStorage.getItem(PICS) || '{}'); } catch (e) { return {}; } }
+  function picsSet(m) { try { global.localStorage.setItem(PICS, JSON.stringify(m)); return true; } catch (e) { return false; } }
+  function blobToDataUrl(b) { return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.onerror = function () { res(''); }; fr.readAsDataURL(b); }); }
   function makeStore(db, assets) {
+    function ref(id) { return db.doc(COL + '/' + id); }
+    function marker(id) { return db.doc(COL + '/del-' + id); }
+    function isDeleted(id) { return marker(id).get().then(function (s) { return !!s.exists; }); }
+    function withLease(id, work) {                                              // one kit writer at a time per note (SAV-025)
+      var r = ref(id);
+      if (typeof r.acquire !== 'function') return work();
+      var tries = 0;
+      function attempt() {
+        return r.acquire({ holder: HOLDER, ttlMs: 5000 }).then(function (a) {
+          if (a && a.acquired) return work();
+          if (++tries >= 10) { var e = new Error('the note is busy on another device'); e.code = 'busy'; throw e; }
+          return new Promise(function (res) { setTimeout(res, 300); }).then(attempt);
+        });
+      }
+      return attempt();
+    }
+    function uploadPicture(id, dataUrl) {                                       // SAV-017, SAV-019, SAV-022, PRV-079
+      return assets.upload(dataUrlToBlob(dataUrl), { type: 'image/jpeg' }).then(function (r) {
+        return isDeleted(id).then(function (gone) {
+          if (gone) return assets.delete(r.id).catch(function () {}).then(function () { var m = picsGet(); delete m[id]; picsSet(m); return 'deleted'; });
+          return withLease(id, function () {
+            return ref(id).get().then(function (s) {
+              if (!s.exists) return assets.delete(r.id).catch(function () {}).then(function () { return 'deleted'; });
+              var now = s.data();
+              return ref(id).update({ pictureId: r.id, pictureStatus: now.pictureStatusUnderlying || now.pictureStatus, pictureStatusUnderlying: null, revision: (now.revision || 1) + 1 });
+            });
+          }).then(function (x) { if (x !== 'deleted') { var m = picsGet(); delete m[id]; picsSet(m); } return x || 'stored'; });
+        });
+      }, function (err) {
+        var m = picsGet(); m[id] = { data: dataUrl, permanent: !temporary(err) }; picsSet(m);   // keep the device copy
+        if (temporary(err)) return 'pending';
+        return ref(id).update({ pictureStatus: 'failed: upload (' + (err && err.code || 'error') + ')', pictureStatusUnderlying: null }).then(function () { return 'failed'; });
+      });
+    }
     return {
       list: function () {
         return db.collection(COL).get().then(function (snap) {
-          var out = snap.docs.map(function (d) { return d.data(); });
+          var out = snap.docs.map(function (d) { return d.data(); }).filter(function (n) { return n && !n.deletedMarker; });
           out.sort(function (x, y) { return x.created < y.created ? 1 : -1; });
           return out;
         });
       },
-      save: function (note) {                                                       // SAV-001: note first, then picture
+      isDeleted: isDeleted,
+      temporary: temporary,
+      save: function (note) {                                                   // SAV-001: note first, then picture
         var pic = note.picture, rec = JSON.parse(JSON.stringify(note));
         delete rec.picture;
         rec.pictureId = rec.pictureId || '';
         if (pic && !rec.pictureId) { rec.pictureStatusUnderlying = rec.pictureStatus; rec.pictureStatus = 'pending'; }
-        return db.doc(COL + '/' + note.id).set(rec).then(function () {
+        return isDeleted(note.id).then(function (gone) {                        // SAV-019: a deleted note never comes back
+          if (gone) { var e = new Error('this note was deleted'); e.code = 'deleted'; throw e; }
+          return ref(note.id).set(rec);
+        }).then(function () {
           if (!pic || rec.pictureId || !assets) return rec;
-          return assets.upload(dataUrlToBlob(pic), { type: 'image/jpeg' }).then(function (r) {
-            rec.pictureId = r.id; rec.pictureStatus = rec.pictureStatusUnderlying; delete rec.pictureStatusUnderlying; // SAV-017
-            rec.revision += 1;
-            return db.doc(COL + '/' + note.id).set(rec).then(function () { return rec; });
-          }, function (err) {
-            rec.pictureStatus = 'failed: upload (' + (err && err.code || 'error') + ')';   // SAV-022
-            return db.doc(COL + '/' + note.id).set(rec).then(function () { return rec; });
-          });
+          return uploadPicture(note.id, pic).then(function () { return rec; });
         });
       },
-      remove: function (note) {                                                     // SAV-013
-        return db.doc(COL + '/' + note.id).delete().then(function () {
+      retryPictures: function () {                                              // SAV-012: pending pictures again
+        var m = picsGet(), ids = Object.keys(m).filter(function (k) { return !m[k].permanent; });
+        return ids.reduce(function (chain, id) { return chain.then(function () { return uploadPicture(id, m[id].data); }); }, Promise.resolve());
+      },
+      remove: function (note) {                                                 // SAV-013, SAV-014: marker first, then the note
+        return marker(note.id).set({ deletedMarker: true, id: note.id, deleted: new Date().toISOString() }).then(function () {
+          return ref(note.id).delete();
+        }).then(function () {
+          var m = picsGet(); delete m[note.id]; picsSet(m);
           if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
         });
       },
-      // SAV-025: change only the fields that changed, after reading the note again, and refuse
-      // the change if the note has moved on since it was shown (another device or Claude).
-      change: function (note, fields) {
-        var ref = db.doc(COL + '/' + note.id);
-        return ref.get().then(function (snap) {
-          if (!snap.exists) throw new Error('this note has been deleted');
-          var now = snap.data();
-          if ((now.revision || 1) !== (note.revision || 1)) {
-            var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
-          }
-          var upd = {}; for (var k in fields) upd[k] = fields[k];
-          upd.revision = (now.revision || 1) + 1;
-          return (ref.update ? ref.update(upd) : ref.set(Object.assign({}, now, upd))).then(function () { return Object.assign({}, now, upd); });
+      change: function (note, fields) {                                         // SAV-011, SAV-025
+        return withLease(note.id, function () {
+          return ref(note.id).get().then(function (snap) {
+            if (!snap.exists) throw new Error('this note has been deleted');
+            var now = snap.data();
+            if ((now.revision || 1) !== (note.revision || 1)) {
+              var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
+            }
+            var upd = {}; for (var k in fields) upd[k] = fields[k];
+            upd.revision = (now.revision || 1) + 1;
+            return ref(note.id).update(upd).then(function () { return Object.assign({}, now, upd); });
+          });
         });
       },
-      pictureUrl: function (note) { return note.pictureId ? '/_blob/' + note.pictureId : ''; },
-      withPicture: function (n) {                                                   // pictures go into export files (HND-003)
-        if (n.picture || !n.pictureId) return Promise.resolve(n);
-        return fetch('/_blob/' + n.pictureId).then(function (r) { return r.blob(); }).then(function (b) {
-          return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { var c = JSON.parse(JSON.stringify(n)); c.picture = fr.result; res(c); }; fr.onerror = function () { res(n); }; fr.readAsDataURL(b); });
+      pictureUrl: function (note) { var m = picsGet(); return note.pictureId ? '/_blob/' + note.pictureId : (m[note.id] ? m[note.id].data : ''); },
+      withPicture: function (n) {                                               // pictures go into export files (HND-003, PRV-079)
+        if (n.picture) return Promise.resolve(n);
+        var m = picsGet();
+        if (!n.pictureId) { if (!m[n.id]) return Promise.resolve(n); var c0 = JSON.parse(JSON.stringify(n)); c0.picture = m[n.id].data; return Promise.resolve(c0); }
+        return fetch('/_blob/' + n.pictureId).then(function (r) { return r.blob(); }).then(blobToDataUrl).then(function (d) {
+          var c = JSON.parse(JSON.stringify(n)); if (d) c.picture = d; return c;
         }).catch(function () { return n; });
       },
       usage: function () {
         if (!assets) return Promise.resolve('Pictures can\'t be stored here.');
-        return assets.list().then(function (r) {                                     // SAV-008, SAV-015, SAV-024
-          var u = r.usage;
+        return Promise.all([assets.list(), db.collection(COL).get().then(function (s) { return s.docs.length; }, function () { return null; })]).then(function (r) {  // SAV-008, SAV-015, SAV-024
+          var u = r[0].usage, docs = r[1], DOC_LIMIT = 25000;
           var line = 'Using ' + (u.bytes / 1048576).toFixed(2) + ' MB of ' + (u.maxBytes / 1048576).toFixed(0) + ' MB' +
-            (u.maxFiles ? ', ' + u.files + ' of ' + u.maxFiles + ' pictures' : '');
-          var share = Math.max(u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0);
+            (u.maxFiles ? ', ' + u.files + ' of ' + u.maxFiles + ' pictures' : '') + (docs != null ? ', ' + docs + ' of ' + DOC_LIMIT + ' notes' : '');
+          var share = Math.max(u.maxBytes ? u.bytes / u.maxBytes : 0, u.maxFiles ? u.files / u.maxFiles : 0, docs != null ? docs / DOC_LIMIT : 0);
           return share >= 0.8 ? line + '. Storage is nearly full. Clear old notes to make room.' : line;
         }, function () { return 'Using an unknown amount (storage limit not available)'; });
       }

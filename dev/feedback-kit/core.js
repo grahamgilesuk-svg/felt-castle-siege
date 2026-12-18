@@ -58,6 +58,39 @@
   var kitErrors = [];
   function kitError(msg) { kitErrors.push({ time: isoLocal(new Date()), message: cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
 
+  // ---------- local queue: notes waiting to save (SAV-004, SAV-012, SAV-018, GEN-015, PRV-033, PRV-076) ----------
+  var QKEY = 'feedbackkit-queue-' + (S.appId || 'app'), QMAX = 20;
+  function queueAll() { try { var q = JSON.parse(global.localStorage.getItem(QKEY) || '[]'); return q.filter(function (e) { return e && e.appId === (S.appId || 'app') && e.note; }); } catch (e) { return []; } }
+  function queueWrite(q) { try { global.localStorage.setItem(QKEY, JSON.stringify(q)); return true; } catch (e) { return false; } }
+  function queuePut(note) {
+    var q = queueAll().filter(function (e) { return e.note.id !== note.id; });
+    if (q.length >= QMAX) return false;                                           // refuse rather than discard (GEN-015)
+    q.push({ appId: S.appId || 'app', queued: isoLocal(new Date()), note: note });
+    return queueWrite(q);
+  }
+  function queueDrop(id) { queueWrite(queueAll().filter(function (e) { return e.note.id !== id; })); }
+  function withTimeout(pr, ms) {
+    var timer;
+    return Promise.race([pr, new Promise(function (res, rej) { timer = setTimeout(function () { var e = new Error('no answer within ' + (ms / 1000) + ' seconds'); e.code = 'timeout'; rej(e); }, ms); })])
+      .then(function (v) { clearTimeout(timer); return v; }, function (e) { clearTimeout(timer); throw e; });
+  }
+  function isTemporary(err) { return platform.store.temporary ? platform.store.temporary(err) : (err && err.code === 'timeout'); }
+  var retrying = false;
+  function retryQueue() {                                                         // every 30 s and at start (SAV-012), silently (SAV-023)
+    if (!platform || retrying) return Promise.resolve();
+    retrying = true;
+    var q = queueAll();
+    var chain = q.reduce(function (c, e) {
+      return c.then(function () {
+        return withTimeout(platform.store.save(e.note), 15000).then(function () { queueDrop(e.note.id); }, function (err) {
+          if (err && err.code === 'deleted') queueDrop(e.note.id);                    // SAV-019
+        });
+      });
+    }, Promise.resolve());
+    return chain.then(function () { return platform.store.retryPictures ? platform.store.retryPictures().catch(function () {}) : null; })
+      .then(function () { retrying = false; updateBadge(); }, function () { retrying = false; });
+  }
+
   // ---------- rolling context (CTX-003) ----------
   var taps = [], hostErrors = [];
   function screenName() { try { return cut(host.screenName() || 'unavailable', 80); } catch (e) { return 'unavailable'; } }
@@ -98,7 +131,8 @@
   function updateBadge() {                                                          // OPN-003
     if (!platform) return;
     platform.store.list().then(function (list) {
-      var n = list.filter(function (x) { return x.status === 'waiting'; }).length;
+      var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
+      var n = list.filter(function (x) { return x.status === 'waiting'; }).length + queueAll().filter(function (e) { return !ids[e.note.id]; }).length;
       badge.textContent = n > 99 ? '99+' : String(n);
       badge.style.display = n ? 'block' : 'none';
     }, function () {});
@@ -293,36 +327,54 @@
       history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
     };
     note[host.evidenceField || 'state'] = session.evidence;
-    platform.store.save(note).then(function () {
+    withTimeout(platform.store.save(note), 15000).then(function () {
       clearDraft();
       msg.textContent = 'Saved';                                                      // SAV-005
       setTimeout(function () { closeKit(); }, 1000);
     }, function (err) {
+      if (isTemporary(err)) {
+        if (queuePut(note)) {                                                         // SAV-004: kept on the device
+          clearDraft(); session.chat = []; strokes = []; noteBox.value = '';
+          saveBtnRef.textContent = 'Waiting to save';
+          msg.textContent = 'Waiting to save. The note is kept on this device and will save by itself when the connection is back. You can close the panel.';
+          updateBadge();
+          return;
+        }
+        saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
+        msg.textContent = 'This note can\'t be kept on this device yet. Keep this panel open until it saves.';   // SAV-018
+        return;
+      }
       saving = false; saveBtnRef.disabled = false; saveBtnRef.textContent = 'Save note';
+      if (err && err.code === 'quota_exceeded') { msg.textContent = 'Storage is full. To make room, delete old notes. You can export them first to keep a copy.'; return; } // SAV-020
       msg.textContent = 'This note couldn\'t be saved (' + (err && (err.code || err.message) || 'error') + '). Your words are kept here; try again in a moment.'; // SAV-010
     });
   }
 
   // ---------- F7 / F8 saved notes, export, delete ----------
-  function showSaved() {
+  function withQueued(list) {                                                     // notes still waiting to save show too
+    var ids = {}; list.forEach(function (x) { ids[x.id] = true; });
+    var q = queueAll().filter(function (e) { return !ids[e.note.id]; }).map(function (e) { var c = JSON.parse(JSON.stringify(e.note)); c.__queued = true; return c; });
+    return q.concat(list);
+  }
+  function showSaved(message) {
     var box = panel.querySelector('#fk-box');
-    platform.store.list().then(function (list) { renderSaved(box, list); }, function (err) {
-      msg.textContent = 'Saved notes couldn\'t be read (' + (err && (err.code || err.message)) + ').';
+    platform.store.list().then(function (list) { renderSaved(box, withQueued(list), message); }, function (err) {
+      renderSaved(box, withQueued([]), 'Saved notes couldn\'t be read (' + (err && (err.code || err.message)) + '). Only notes kept on this device are shown.');
     });
   }
-  function renderSaved(box, list) {
+  function renderSaved(box, list, message) {
     var view = el('div', { id: 'fk-saved' });
     view.appendChild(el('h3', null, 'Saved notes'));
     var use = el('div', { class: 'fk-small' }, ' '); view.appendChild(use);
     platform.store.usage().then(function (s) { use.textContent = s; });
-    var out = el('div', { class: 'fk-msg', role: 'status' });
+    var out = el('div', { class: 'fk-msg', role: 'status' }, message || null);
     if (!list.length) view.appendChild(el('p', null, 'No notes yet. Tap the pink button on any screen to report something about it.'));
     list.forEach(function (n) {
       var row = el('div', { class: 'fk-row' });
-      var src = platform.store.pictureUrl(n);
+      var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
-      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
-      if (n.status === 'fixed in development') {                                     // LOOP-004, LOOP-011
+      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + (n.__queued ? ' · Waiting to save' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
+      if (n.status === 'fixed in development' && !n.__queued) {                                     // LOOP-004, LOOP-011
         var answer = function (yes) {
           var now = isoLocal(new Date()), status = yes ? 'done' : 'waiting', confirmed = yes ? 'yes, fixed' : 'not fixed';
           var fields = { status: status, confirmed: confirmed,
@@ -343,7 +395,8 @@
       row.appendChild(el('button', { onclick: function () {
         ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
           if (!y) return;
-          platform.store.remove(n).then(function () { updateBadge(); view.remove(); showSaved(); });
+          queueDrop(n.id);                                                            // SAV-013: the queued copy too
+          (n.__queued ? (platform.store.remove(n).catch(function () {})) : platform.store.remove(n)).then(function () { updateBadge(); view.remove(); showSaved(); });
         });
       } }, 'Delete'));
       view.appendChild(row);
@@ -437,7 +490,7 @@
     }).catch(function (err) { out.textContent = 'The export couldn\'t be saved here (' + (err && (err.code || err.message)) + ').'; });
   }
   function exportAll(out) {
-    platform.store.list().then(function (notes) { saveZip(S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.zip', out, notes); });
+    platform.store.list().then(function (l) { return withQueued(l).map(function (n) { if (n.__queued) { delete n.__queued; n.savedToApp = 'not yet saved to the app'; } return n; }); }).then(function (notes) { saveZip(S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.zip', out, notes); });
   }
   function exportOne(n, out) { saveZip(S.appName + ' note ' + n.id + '.zip', out, [n]); }
   function exportText() {                                                           // "Copy all notes": words and facts, pictures left out
@@ -475,12 +528,12 @@
     try { pack = checkRestore(u8); } catch (e) { return Promise.reject(new Error('This file can\'t be restored: ' + e.message + '. Nothing was changed.')); }
     return platform.store.list().then(function (have) {
       var ids = {}; have.forEach(function (n) { ids[n.id] = true; });
-      var added = 0, kept = 0, chain = Promise.resolve();
+      var added = 0, kept = 0, gone = 0, chain = Promise.resolve();
       pack.notes.forEach(function (r) {
         chain = chain.then(function () {
           if (ids[r.id]) { kept++; return; }
-          return Promise.resolve(platform.store.isDeleted ? platform.store.isDeleted(r.id) : false).then(function (gone) {
-            if (gone) { kept++; return; }
+          return Promise.resolve(platform.store.isDeleted ? platform.store.isDeleted(r.id) : false).then(function (deleted) {
+            if (deleted) { gone++; return; }
             var n = JSON.parse(JSON.stringify(r)), f = n.pictureFile; delete n.pictureFile; delete n.pictureId;
             n.picture = f ? 'data:image/jpeg;base64,' + u8ToB64(pack.files[f]) : '';
             n.history = (n.history || []).concat([{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'restored from a file' }]);
@@ -488,7 +541,10 @@
           });
         });
       });
-      return chain.then(function () { return 'Restored ' + added + ' notes. ' + kept + ' were already here and were left as they are.'; });
+      return chain.then(function () {                                               // HND-012
+        return 'Restored ' + added + ' notes. ' + kept + ' were already here and were left as they are.' +
+          (gone ? ' ' + gone + ' had been deleted, so weren\'t brought back.' : '');
+      });
     });
   }
   function pickRestoreFile(out, view) {                                             // HND-004
@@ -498,7 +554,7 @@
       if (!file) return;                                                            // cancelled: nothing changes
       out.textContent = 'Restoring…';
       file.arrayBuffer().then(function (buf) { return restoreBytes(new Uint8Array(buf)); }).then(function (msgText) {
-        updateBadge(); view.remove(); showSaved(); toast(msgText);
+        updateBadge(); view.remove(); showSaved(msgText);
       }, function (err) { out.textContent = err.message; });
     });
     doc.body.appendChild(input); input.click();
@@ -533,6 +589,7 @@
         if (owner !== true) { mode = 'hidden (viewer is not the owner)'; return; }    // GEN-003
         platform = p; mode = p.name;
         placeButton(); updateBadge();
+        retryQueue(); setInterval(retryQueue, 30000);                                 // SAV-012
       });
     });
   }
@@ -552,6 +609,8 @@
     exportText: function () { return exportText(); },
     exportZip: function () { return platform.store.list().then(buildZip); },          // for tests and the pick-up chat
     restoreZip: function (u8) { return restoreBytes(u8); },
+    retryNow: function () { return retryQueue(); },
+    queued: function () { return queueAll().map(function (e) { return e.note.id; }); },
     errors: function () { return kitErrors.slice(); }
   };
   // Start after every connector script has loaded.
