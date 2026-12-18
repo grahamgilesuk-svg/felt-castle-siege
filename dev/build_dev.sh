@@ -7,7 +7,8 @@ set -e
 cd "$(dirname "$0")/.."
 K=dev/feedback-kit
 kit() { # $1 = output file, $2 = connection file
-  printf '<script id="feedback-kit-core">\n' >> "$1"; cat $K/core.js >> "$1"
+  printf '<script id="feedback-kit-privacy">\n' >> "$1"; cat $K/privacy.js >> "$1"
+  printf '</script>\n<script id="feedback-kit-core">\n' >> "$1"; cat $K/core.js >> "$1"
   printf '</script>\n<script id="feedback-kit-platform-claude">\n' >> "$1"; cat $K/platform-claude.js >> "$1"
   printf '</script>\n<script id="feedback-kit-platform-browser">\n' >> "$1"; cat $K/platform-browser.js >> "$1"
   printf '</script>\n<script id="feedback-kit-connection">\n' >> "$1"; cat "$2" >> "$1"

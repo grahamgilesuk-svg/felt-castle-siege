@@ -25,10 +25,11 @@ CHROMIUM_PATH=/path/to/chrome node browser_tests.cjs  # 9 game checks in a real 
 CHROMIUM_PATH=/path/to/chrome node dev/kit_browser_test.cjs        # 19 kit checks in the game, any-browser store
 CHROMIUM_PATH=/path/to/chrome node dev/kit_claude_store_test.cjs   # 26 kit checks against a stand-in Claude page store
 CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit checks in the ordinary test app
+node dev/privacy_test.cjs                             # 22 private-detail checks with made-up details
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 100 checks pass at commit 85732c8. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 122 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
@@ -45,7 +46,7 @@ All 100 checks pass at commit 85732c8. Build the public game only from `src/` as
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-1. Privacy (Phase B, PRV rules) built and tested in the ordinary test app with made-up private details ("Private details kept out", FIT-011). This must pass before the kit goes into any app holding health, money or case details.
+1. Privacy (Phase B, PRV rules) built and tested (started: `dev/feedback-kit/privacy.js` finds private details, PRV-005 to PRV-013, PRV-057, PRV-058; next, wire it into the evidence, the picture, the owner's words and the chat box) in the ordinary test app with made-up private details ("Private details kept out", FIT-011). This must pass before the kit goes into any app holding health, money or case details.
 2. Then the smaller features listed in review v1.0 item 7 (own screenshot, arrow tool, "What did you expect?", severity, hide button, clearing old notes, storage-full message, automatic release check).
 3. Then a connector for the next AI, after checking its current help (CON-013).
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.
