@@ -16,6 +16,8 @@
   var World = { width: 1100, height: 620, groundY: 520 };
   var Sling = { x: 180, y: 400 };
   var BoulderSpec = { radius: 18, mass: 5.65 };
+  // Where the catapult stands: a boulder coming back down in here is an own goal.
+  var CatapultZone = { left: 126, right: 230, top: 345, minRise: 60 };
 
   var Defaults = {
     gravity: 650,                       // pixels per second squared
@@ -44,6 +46,9 @@
     endSettle: 2.5,
     maxFrame: 0.1,
     scorePerBlock: 200,
+    scorePerGuard: 500,
+    bumpMinSpeed: 110,                  // contact speed (px/s) that makes a sound or a puff of dust
+    bumpCooldown: 0.12,
     scoreCrown: 1000,
     scoreUnusedShot: 100,
     shotsPerAttempt: 3,
@@ -57,6 +62,7 @@
     timber:  { density: 0.9, friction: 0.65, restitution: 0.08, hp: 90,  toughness: 1 },
     stone:   { density: 5,   friction: 0.85, restitution: 0.02, hp: 320, toughness: 0.3 },
     powder:  { density: 0.8, friction: 0.6,  restitution: 0.05, hp: 25,  toughness: 1 },
+    guard:   { density: 0.7, friction: 0.8,  restitution: 0.2,  hp: 40,  toughness: 1 },
     crown:   { density: 0.6, friction: 0.7,  restitution: 0.1,  hp: 30,  toughness: 1 },
     boulder: { density: 5,   friction: 0.6,  restitution: 0.25, hp: Infinity, toughness: 0 }
   };
@@ -69,7 +75,8 @@
         { id: 'post-left', material: 'timber', x: 745, y: 475, w: 22, h: 90 },
         { id: 'post-right', material: 'timber', x: 855, y: 475, w: 22, h: 90 },
         { id: 'roof', material: 'timber', x: 800, y: 419, w: 150, h: 22 },
-        { id: 'crown', material: 'crown', x: 800, y: 393, w: 34, h: 26 }
+        { id: 'crown', material: 'crown', x: 800, y: 393, w: 34, h: 26 },
+        { id: 'guard', material: 'guard', x: 800, y: 502, w: 30, h: 36 }
       ]
     },
     {
@@ -80,6 +87,8 @@
         { id: 'post-right', material: 'stone', x: 870, y: 475, w: 24, h: 90 },
         { id: 'roof', material: 'timber', x: 810, y: 419, w: 180, h: 22 },
         { id: 'crown', material: 'crown', x: 810, y: 393, w: 34, h: 26 },
+        { id: 'guard-roof', material: 'guard', x: 865, y: 390, w: 30, h: 36 },
+        { id: 'guard', material: 'guard', x: 810, y: 502, w: 30, h: 36 },
         { id: 'barrel', material: 'powder', x: 940, y: 506, w: 28, h: 28 }
       ]
     },
@@ -97,7 +106,9 @@
         { id: 'upper-glass', material: 'glass', x: 870, y: 373, w: 18, h: 70 },
         { id: 'upper-right', material: 'timber', x: 940, y: 373, w: 20, h: 70 },
         { id: 'upper-roof', material: 'timber', x: 870, y: 338, w: 200, h: 22 },
-        { id: 'crown', material: 'crown', x: 870, y: 312, w: 34, h: 26 }
+        { id: 'crown', material: 'crown', x: 870, y: 312, w: 34, h: 26 },
+        { id: 'guard-low', material: 'guard', x: 820, y: 502, w: 30, h: 36 },
+        { id: 'guard-high', material: 'guard', x: 835, y: 390, w: 30, h: 36 }
       ]
     }
   ];
@@ -234,7 +245,7 @@
   SessionStorageBlock.prototype.defaults = function () {
     var bests = [];
     for (var i = 0; i < this.levelCount; i++) bests.push(0);
-    return { version: 2, unlocked: 0, selected: 0, bests: bests, muted: true };
+    return { version: 2, unlocked: 0, selected: 0, bests: bests, muted: false, music: true };
   };
   SessionStorageBlock.prototype.clampInt = function (value, min, max, fallback) {
     var n = Number(value);
@@ -256,7 +267,8 @@
         }
       }
     }
-    state.muted = raw.muted === undefined ? true : !!raw.muted;
+    state.muted = raw.muted === undefined ? false : !!raw.muted;
+    state.music = raw.music === undefined ? true : !!raw.music;
     return state;
   };
   SessionStorageBlock.prototype.readRaw = function (key) {
@@ -424,6 +436,9 @@
     var va = ba.getLinearVelocityFromWorldPoint(pt);
     var vb = bb.getLinearVelocityFromWorldPoint(pt);
     var closing = ((va.x - vb.x) * n.x + (va.y - vb.y) * n.y) * SCALE;
+    if (closing > this.config.bumpMinSpeed && !this.settling) {
+      this.recordBump(a, b, closing, pt.x * SCALE, pt.y * SCALE);
+    }
     if (closing > this.config.damageMinSpeed) {
       this.recordDamage(a, b, closing, pt.x * SCALE, pt.y * SCALE);
     }
@@ -474,8 +489,11 @@
     this.explosionCount = 0;
     this.settleLeft = 0;
     this.damagePairs = Object.create(null);
+    this.bumpPairs = Object.create(null);
     this.pendingDamage = Object.create(null);
     this.events = [];
+    this.backwards = false;
+    this.loseReason = null;
     this.drag.cancel();
     this.clock.reset();
     this.settling = true;
@@ -484,6 +502,7 @@
     this.settling = false;
     this.simTime = 0;
     this.damagePairs = Object.create(null);
+    this.bumpPairs = Object.create(null);
     this.crownBaseline = this.crown ? { x: this.crown.x, y: this.crown.y } : { x: 0, y: 0 };
     this.emit({ type: 'reset', level: this.level });
   };
@@ -533,6 +552,21 @@
       var body = this.bodies[i];
       if (body.alive && !body.isProjectile && body.y > World.height + 150) this.destroyBody(body, 'fall');
     }
+  };
+  // A bump is any contact hard enough to hear: the screen uses these for knocks, thuds and dust.
+  SiegeWorld.prototype.recordBump = function (a, b, speed, x, y) {
+    var ida = a ? a.id : 'ground', idb = b ? b.id : 'ground';
+    var key = ida < idb ? ida + '|' + idb : idb + '|' + ida;
+    var last = this.bumpPairs[key];
+    if (last !== undefined && this.simTime - last < this.config.bumpCooldown) return;
+    this.bumpPairs[key] = this.simTime;
+    var main = a && b ? (a.mass >= b.mass ? a : b) : (a || b);
+    this.emit({
+      type: 'bump', x: x, y: y, speed: speed,
+      material: main.material,
+      other: (main === a ? (b ? b.material : 'ground') : (a ? a.material : 'ground')),
+      ids: [ida, idb]
+    });
   };
   SiegeWorld.prototype.recordDamage = function (a, b, closingSpeed, x, y) {
     if (!(closingSpeed > this.config.damageMinSpeed)) return;
@@ -611,7 +645,7 @@
         this.score += points;
       }
     } else {
-      points = this.config.scorePerBlock;
+      points = body.material === 'guard' ? this.config.scorePerGuard : this.config.scorePerBlock;
       this.score += points;
     }
     this.emit({
@@ -686,11 +720,19 @@
     if (this.isTerminal()) return;
     this.state = 'LOST';
     this.settleLeft = this.config.endSettle;
-    this.emit({ type: 'lose', level: this.level, score: this.score });
+    this.emit({ type: 'lose', level: this.level, score: this.score, reason: this.loseReason || 'shots' });
   };
   SiegeWorld.prototype.checkShotResolution = function (dt) {
     var cfg = this.config;
     var p = this.projectile;
+    // Own goal: the boulder comes back down onto the player's own catapult. The round is lost.
+    if (p.y < this.highest) this.highest = p.y;
+    if (this.flightTime > 0.4 && p.vy > 0 && this.highest < Sling.y - CatapultZone.minRise &&
+        p.x > CatapultZone.left && p.x < CatapultZone.right &&
+        p.y > CatapultZone.top && p.y < World.groundY) {
+      this.ownGoal();
+      return;
+    }
     var gone = p.x < -60 || p.x > World.width + 60 || p.y > World.height + 60;
     if (gone && p.pb) this.removePhysicsBody(p);
     var castleQuiet = true;
@@ -713,8 +755,23 @@
       this.resolveShot();
     }
   };
+  SiegeWorld.prototype.ownGoal = function () {
+    if (this.state !== 'FLYING') return;
+    var p = this.projectile;
+    this.emit({ type: 'ownGoal', x: p.x, y: p.y });
+    this.removePhysicsBody(p);
+    p.alive = false;
+    this.loseReason = 'ownGoal';
+    this.loseRound();
+  };
   SiegeWorld.prototype.resolveShot = function () {
     if (this.state !== 'FLYING') return;
+    // Fired the wrong way (to the left): the neighbour brings the boulder back, so the shot is not lost.
+    if (this.backwards) {
+      this.backwards = false;
+      this.shots += 1;
+      this.emit({ type: 'neighbour', shotsLeft: this.shots });
+    }
     if (this.shots > 0) {
       this.state = 'READY';
       this.resetProjectile();
@@ -752,6 +809,8 @@
     }
     this.state = 'FLYING';
     this.shots -= 1;
+    this.backwards = mx > 0;            // pulled to the right of the catapult, so it flies left
+    this.highest = Sling.y + my;
     this.flightTime = 0;
     this.quietTimer = 0;
     var p = this.projectile;
@@ -814,6 +873,7 @@
     SCALE: SCALE,
     World: World,
     Sling: Sling,
+    CatapultZone: CatapultZone,
     BoulderSpec: BoulderSpec,
     Defaults: Defaults,
     Materials: Materials,

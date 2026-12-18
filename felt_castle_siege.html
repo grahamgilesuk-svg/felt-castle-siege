@@ -183,7 +183,8 @@
     </label>
     <button id="reset-btn" type="button">Reset level</button>
     <button id="pause-btn" type="button">Pause</button>
-    <button id="sound-btn" type="button" aria-pressed="false">Sound off</button>
+    <button id="sound-btn" type="button" aria-pressed="true">Sound on</button>
+    <button id="music-btn" type="button" aria-pressed="true">Music on</button>
     <button id="inspector-toggle" type="button" aria-expanded="false">Blocks inspector</button>
   </section>
   <p class="hint hint-keys">Arrow keys: aim and power. Space: launch. P: pause. Escape: cancel a drag.</p>
@@ -251,6 +252,8 @@
   var World = { width: 1100, height: 620, groundY: 520 };
   var Sling = { x: 180, y: 400 };
   var BoulderSpec = { radius: 18, mass: 5.65 };
+  // Where the catapult stands: a boulder coming back down in here is an own goal.
+  var CatapultZone = { left: 126, right: 230, top: 345, minRise: 60 };
 
   var Defaults = {
     gravity: 650,                       // pixels per second squared
@@ -279,6 +282,9 @@
     endSettle: 2.5,
     maxFrame: 0.1,
     scorePerBlock: 200,
+    scorePerGuard: 500,
+    bumpMinSpeed: 110,                  // contact speed (px/s) that makes a sound or a puff of dust
+    bumpCooldown: 0.12,
     scoreCrown: 1000,
     scoreUnusedShot: 100,
     shotsPerAttempt: 3,
@@ -292,6 +298,7 @@
     timber:  { density: 0.9, friction: 0.65, restitution: 0.08, hp: 90,  toughness: 1 },
     stone:   { density: 5,   friction: 0.85, restitution: 0.02, hp: 320, toughness: 0.3 },
     powder:  { density: 0.8, friction: 0.6,  restitution: 0.05, hp: 25,  toughness: 1 },
+    guard:   { density: 0.7, friction: 0.8,  restitution: 0.2,  hp: 40,  toughness: 1 },
     crown:   { density: 0.6, friction: 0.7,  restitution: 0.1,  hp: 30,  toughness: 1 },
     boulder: { density: 5,   friction: 0.6,  restitution: 0.25, hp: Infinity, toughness: 0 }
   };
@@ -304,7 +311,8 @@
         { id: 'post-left', material: 'timber', x: 745, y: 475, w: 22, h: 90 },
         { id: 'post-right', material: 'timber', x: 855, y: 475, w: 22, h: 90 },
         { id: 'roof', material: 'timber', x: 800, y: 419, w: 150, h: 22 },
-        { id: 'crown', material: 'crown', x: 800, y: 393, w: 34, h: 26 }
+        { id: 'crown', material: 'crown', x: 800, y: 393, w: 34, h: 26 },
+        { id: 'guard', material: 'guard', x: 800, y: 502, w: 30, h: 36 }
       ]
     },
     {
@@ -315,6 +323,8 @@
         { id: 'post-right', material: 'stone', x: 870, y: 475, w: 24, h: 90 },
         { id: 'roof', material: 'timber', x: 810, y: 419, w: 180, h: 22 },
         { id: 'crown', material: 'crown', x: 810, y: 393, w: 34, h: 26 },
+        { id: 'guard-roof', material: 'guard', x: 865, y: 390, w: 30, h: 36 },
+        { id: 'guard', material: 'guard', x: 810, y: 502, w: 30, h: 36 },
         { id: 'barrel', material: 'powder', x: 940, y: 506, w: 28, h: 28 }
       ]
     },
@@ -332,7 +342,9 @@
         { id: 'upper-glass', material: 'glass', x: 870, y: 373, w: 18, h: 70 },
         { id: 'upper-right', material: 'timber', x: 940, y: 373, w: 20, h: 70 },
         { id: 'upper-roof', material: 'timber', x: 870, y: 338, w: 200, h: 22 },
-        { id: 'crown', material: 'crown', x: 870, y: 312, w: 34, h: 26 }
+        { id: 'crown', material: 'crown', x: 870, y: 312, w: 34, h: 26 },
+        { id: 'guard-low', material: 'guard', x: 820, y: 502, w: 30, h: 36 },
+        { id: 'guard-high', material: 'guard', x: 835, y: 390, w: 30, h: 36 }
       ]
     }
   ];
@@ -469,7 +481,7 @@
   SessionStorageBlock.prototype.defaults = function () {
     var bests = [];
     for (var i = 0; i < this.levelCount; i++) bests.push(0);
-    return { version: 2, unlocked: 0, selected: 0, bests: bests, muted: true };
+    return { version: 2, unlocked: 0, selected: 0, bests: bests, muted: false, music: true };
   };
   SessionStorageBlock.prototype.clampInt = function (value, min, max, fallback) {
     var n = Number(value);
@@ -491,7 +503,8 @@
         }
       }
     }
-    state.muted = raw.muted === undefined ? true : !!raw.muted;
+    state.muted = raw.muted === undefined ? false : !!raw.muted;
+    state.music = raw.music === undefined ? true : !!raw.music;
     return state;
   };
   SessionStorageBlock.prototype.readRaw = function (key) {
@@ -659,6 +672,9 @@
     var va = ba.getLinearVelocityFromWorldPoint(pt);
     var vb = bb.getLinearVelocityFromWorldPoint(pt);
     var closing = ((va.x - vb.x) * n.x + (va.y - vb.y) * n.y) * SCALE;
+    if (closing > this.config.bumpMinSpeed && !this.settling) {
+      this.recordBump(a, b, closing, pt.x * SCALE, pt.y * SCALE);
+    }
     if (closing > this.config.damageMinSpeed) {
       this.recordDamage(a, b, closing, pt.x * SCALE, pt.y * SCALE);
     }
@@ -709,8 +725,11 @@
     this.explosionCount = 0;
     this.settleLeft = 0;
     this.damagePairs = Object.create(null);
+    this.bumpPairs = Object.create(null);
     this.pendingDamage = Object.create(null);
     this.events = [];
+    this.backwards = false;
+    this.loseReason = null;
     this.drag.cancel();
     this.clock.reset();
     this.settling = true;
@@ -719,6 +738,7 @@
     this.settling = false;
     this.simTime = 0;
     this.damagePairs = Object.create(null);
+    this.bumpPairs = Object.create(null);
     this.crownBaseline = this.crown ? { x: this.crown.x, y: this.crown.y } : { x: 0, y: 0 };
     this.emit({ type: 'reset', level: this.level });
   };
@@ -768,6 +788,21 @@
       var body = this.bodies[i];
       if (body.alive && !body.isProjectile && body.y > World.height + 150) this.destroyBody(body, 'fall');
     }
+  };
+  // A bump is any contact hard enough to hear: the screen uses these for knocks, thuds and dust.
+  SiegeWorld.prototype.recordBump = function (a, b, speed, x, y) {
+    var ida = a ? a.id : 'ground', idb = b ? b.id : 'ground';
+    var key = ida < idb ? ida + '|' + idb : idb + '|' + ida;
+    var last = this.bumpPairs[key];
+    if (last !== undefined && this.simTime - last < this.config.bumpCooldown) return;
+    this.bumpPairs[key] = this.simTime;
+    var main = a && b ? (a.mass >= b.mass ? a : b) : (a || b);
+    this.emit({
+      type: 'bump', x: x, y: y, speed: speed,
+      material: main.material,
+      other: (main === a ? (b ? b.material : 'ground') : (a ? a.material : 'ground')),
+      ids: [ida, idb]
+    });
   };
   SiegeWorld.prototype.recordDamage = function (a, b, closingSpeed, x, y) {
     if (!(closingSpeed > this.config.damageMinSpeed)) return;
@@ -846,7 +881,7 @@
         this.score += points;
       }
     } else {
-      points = this.config.scorePerBlock;
+      points = body.material === 'guard' ? this.config.scorePerGuard : this.config.scorePerBlock;
       this.score += points;
     }
     this.emit({
@@ -921,11 +956,19 @@
     if (this.isTerminal()) return;
     this.state = 'LOST';
     this.settleLeft = this.config.endSettle;
-    this.emit({ type: 'lose', level: this.level, score: this.score });
+    this.emit({ type: 'lose', level: this.level, score: this.score, reason: this.loseReason || 'shots' });
   };
   SiegeWorld.prototype.checkShotResolution = function (dt) {
     var cfg = this.config;
     var p = this.projectile;
+    // Own goal: the boulder comes back down onto the player's own catapult. The round is lost.
+    if (p.y < this.highest) this.highest = p.y;
+    if (this.flightTime > 0.4 && p.vy > 0 && this.highest < Sling.y - CatapultZone.minRise &&
+        p.x > CatapultZone.left && p.x < CatapultZone.right &&
+        p.y > CatapultZone.top && p.y < World.groundY) {
+      this.ownGoal();
+      return;
+    }
     var gone = p.x < -60 || p.x > World.width + 60 || p.y > World.height + 60;
     if (gone && p.pb) this.removePhysicsBody(p);
     var castleQuiet = true;
@@ -948,8 +991,23 @@
       this.resolveShot();
     }
   };
+  SiegeWorld.prototype.ownGoal = function () {
+    if (this.state !== 'FLYING') return;
+    var p = this.projectile;
+    this.emit({ type: 'ownGoal', x: p.x, y: p.y });
+    this.removePhysicsBody(p);
+    p.alive = false;
+    this.loseReason = 'ownGoal';
+    this.loseRound();
+  };
   SiegeWorld.prototype.resolveShot = function () {
     if (this.state !== 'FLYING') return;
+    // Fired the wrong way (to the left): the neighbour brings the boulder back, so the shot is not lost.
+    if (this.backwards) {
+      this.backwards = false;
+      this.shots += 1;
+      this.emit({ type: 'neighbour', shotsLeft: this.shots });
+    }
     if (this.shots > 0) {
       this.state = 'READY';
       this.resetProjectile();
@@ -987,6 +1045,8 @@
     }
     this.state = 'FLYING';
     this.shots -= 1;
+    this.backwards = mx > 0;            // pulled to the right of the catapult, so it flies left
+    this.highest = Sling.y + my;
     this.flightTime = 0;
     this.quietTimer = 0;
     var p = this.projectile;
@@ -1049,6 +1109,7 @@
     SCALE: SCALE,
     World: World,
     Sling: Sling,
+    CatapultZone: CatapultZone,
     BoulderSpec: BoulderSpec,
     Defaults: Defaults,
     Materials: Materials,
@@ -1084,7 +1145,8 @@
     ['FixedStepClockBlock', 'Functional', 'Fixed 120 Hz simulation stepping independent of drawing.'],
     ['StitchedFeltRendererBlock', 'Visual', 'Layered felt scenery, textured blocks, animated catapult and beads.'],
     ['ParticleEffectsBlock', 'Visual', 'Material fragments, blast smoke, embers and confetti; clears on reset.'],
-    ['AudioBlock', 'Visual', 'Optional synthesised tones after a user gesture; defaults off.'],
+    ['AudioBlock', 'Visual', 'Sounds made in code: a knock per material, creaks, crashes, cheers, groans, the own-goal trombone; separate music loop. Starts after the first tap.'],
+    ['ComedyBlock', 'Visual', 'Felt guards who watch the boulder and panic, the own goal, and the angry neighbour who brings a wrong-way shot back.'],
     ['CatapultLauncherSection', 'Section', 'Pointer capture, drag-to-launch and keyboard aiming.'],
     ['CastleBuilderSection', 'Section', 'Builds live bodies from the authored level layouts.'],
     ['GameHUD', 'Section', 'Score, ammunition, level selector, save status, dialogs and telemetry.']
@@ -1201,6 +1263,7 @@
     els.resetBtn = byId('reset-btn');
     els.pauseBtn = byId('pause-btn');
     els.soundBtn = byId('sound-btn');
+    els.musicBtn = byId('music-btn');
     els.inspectorToggle = byId('inspector-toggle');
     els.inspectorPanel = byId('inspector-panel');
     els.inspectorBody = byId('inspector-body');
@@ -1230,6 +1293,7 @@
     ui.unlocked = loaded.state.unlocked;
     ui.bests = loaded.state.bests;
     ui.muted = loaded.state.muted;
+    ui.musicMuted = !loaded.state.music;
 
     world = new Core.SiegeWorld();
     world.reset(loaded.state.selected);
@@ -1251,6 +1315,10 @@
     on(els.resetBtn, 'click', function () { loadLevel(world.level); });
     on(els.pauseBtn, 'click', togglePause);
     on(els.soundBtn, 'click', toggleSound);
+    if (els.musicBtn) on(els.musicBtn, 'click', toggleMusic);
+    // sound can only start after a tap or key press
+    on(doc, 'pointerdown', unlockAudio);
+    on(doc, 'keydown', unlockAudio);
     on(els.inspectorToggle, 'click', toggleInspector);
     on(els.hitboxToggle, 'change', function () {
       ui.hitboxes = !!els.hitboxToggle.checked;
@@ -1307,6 +1375,10 @@
   function updateSoundButton() {
     els.soundBtn.textContent = ui.muted ? 'Sound off' : 'Sound on';
     els.soundBtn.setAttribute('aria-pressed', ui.muted ? 'false' : 'true');
+    if (els.musicBtn) {
+      els.musicBtn.textContent = ui.musicMuted ? 'Music off' : 'Music on';
+      els.musicBtn.setAttribute('aria-pressed', ui.musicMuted ? 'false' : 'true');
+    }
   }
 
   function syncControls() {
@@ -1330,7 +1402,7 @@
     els.shotCount.textContent = String(world.shots);
     els.scoreValue.textContent = String(world.score);
     els.bestValue.textContent = String(ui.best);
-    els.launchBtn.disabled = ui.paused || world.state !== 'READY';
+    els.launchBtn.disabled = ui.paused || world.state !== 'READY' || funBusy();
   }
 
   function currentAimPull() {
@@ -1343,7 +1415,7 @@
   }
 
   function launchPull(pull) {
-    if (ui.paused) return false;
+    if (ui.paused || funBusy()) return false;
     var ok = world.launch(pull);
     if (ok) setStatus('Boulder away!');
     updateHUD();
@@ -1390,7 +1462,14 @@
   function toggleSound() {
     ui.muted = !ui.muted;
     updateSoundButton();
-    if (!ui.muted) playTone(440, 0.08, 'square', 0.04);
+    if (!ui.muted) soundHit('timber', 0.6);
+    persistState();
+  }
+
+  function toggleMusic() {
+    ui.musicMuted = !ui.musicMuted;
+    updateSoundButton();
+    unlockAudio();
     persistState();
   }
 
@@ -1400,7 +1479,8 @@
       unlocked: ui.unlocked,
       selected: world.level,
       bests: ui.bests,
-      muted: ui.muted
+      muted: ui.muted,
+      music: !ui.musicMuted
     });
     ui.savingAvailable = storage.available && !storage.lastError;
     if (!saved) ui.savingAvailable = false;
@@ -1479,12 +1559,14 @@
     }
   }
 
-  function showResult(won, score) {
+  function showResult(won, score, reason) {
     ui.roundOver = false;
-    els.resultTitle.textContent = won ? 'Castle taken!' : 'Siege failed';
+    var ownGoal = !won && reason === 'ownGoal';
+    els.resultTitle.textContent = won ? 'Castle taken!' : (ownGoal ? 'Own goal!' : 'Siege failed');
     els.resultDetail.textContent = won
       ? 'Score ' + score + ' \u00B7 Best ' + ui.best + ' \u00B7 Shots left ' + world.shots
-      : 'Score ' + score + ' \u00B7 Best ' + ui.best + ' \u00B7 Out of boulders';
+      : (ownGoal ? 'The boulder came back down on your own catapult. Score ' + score
+        : 'Score ' + score + ' \u00B7 Best ' + ui.best + ' \u00B7 Out of boulders');
     var hasNext = world.level + 1 < Core.Levels.length && world.level + 1 <= ui.unlocked;
     els.resultNext.hidden = !hasNext;
     var dlg = els.resultDialog;
@@ -1666,7 +1748,7 @@
       if (typeof e.preventDefault === 'function') e.preventDefault();
       return;
     }
-    if (ui.paused || world.state !== 'READY') return;
+    if (ui.paused || world.state !== 'READY' || funBusy()) return;
     var p = toWorldPoint(e);
     var pull = world.drag.begin(e.pointerId, p.x, p.y);
     if (!pull) return;
@@ -1936,7 +2018,7 @@
       if (ui.pendingResult.age >= ui.pendingResult.delay) {
         var result = ui.pendingResult;
         ui.pendingResult = null;
-        showResult(result.won, result.score);
+        showResult(result.won, result.score, result.reason);
       }
     }
     ui.time += dt;
@@ -2460,7 +2542,17 @@
     ctx.fill();
 
     var armAngle = armAngleNow();
-    drawCatapult(ctx, armAngle);
+    var squash = catapultSquash();
+    if (squash !== 1) {                     // after an own goal the catapult is squashed flat
+      ctx.save();
+      ctx.translate(Sling.x, World.groundY);
+      ctx.scale(1 + (1 - squash) * 0.5, squash);
+      ctx.translate(-Sling.x, -World.groundY);
+      drawCatapult(ctx, armAngle);
+      ctx.restore();
+    } else {
+      drawCatapult(ctx, armAngle);
+    }
 
     var bodies = world.bodies;
     var i, body;
@@ -2480,11 +2572,12 @@
       else if (body.material === 'stone') drawStone(ctx, bx, by, bw, bh);
       else if (body.material === 'glass') drawGlass(ctx, bx, by, bw, bh);
       else if (body.material === 'powder') drawPowder(ctx, bx, by, bw, bh);
+      else if (body.material === 'guard') drawGuard(ctx, body);
       else {
         ctx.fillStyle = '#8d8d8d';
         ctx.fillRect(bx, by, bw, bh);
       }
-      if (body.material !== 'crown') drawCracks(ctx, body, bx, by, bw, bh);
+      if (body.material !== 'crown' && body.material !== 'guard') drawCracks(ctx, body, bx, by, bw, bh);
       ctx.restore();
     }
 
@@ -2498,7 +2591,7 @@
       boulderY = Sling.y + pullNow.y;
     }
 
-    if (world.state === 'READY' && pullNow && Math.hypot(pullNow.x, pullNow.y) >= Core.Defaults.minPull) {
+    if (world.state === 'READY' && !funBusy() && pullNow && Math.hypot(pullNow.x, pullNow.y) >= Core.Defaults.minPull) {
       var points = predictor.predict(pullNow, 110);
       for (i = 0; i < points.length; i += 5) {
         var fade = 1 - i / points.length;
@@ -2520,7 +2613,7 @@
 
     var tipX = Sling.x + Math.cos(armAngle) * 74;
     var tipY = Sling.y + Math.sin(armAngle) * 74;
-    if (world.state === 'READY' && proj.alive) {
+    if (world.state === 'READY' && proj.alive && !neighbourHolding()) {
       ctx.strokeStyle = '#4a3a28';
       ctx.lineWidth = 4;
       ctx.lineCap = 'round';
@@ -2543,7 +2636,7 @@
       } else {
         drawBoulder(ctx, boulderX, boulderY, proj.radius);
       }
-    } else if (proj.alive) {
+    } else if (proj.alive && world.state !== 'READY') {
       if (ui.bandSnap > 0) {
         ctx.strokeStyle = 'rgba(74, 58, 40, ' + (ui.bandSnap * 0.8).toFixed(2) + ')';
         ctx.lineWidth = 3;
@@ -2555,6 +2648,7 @@
       drawBoulder(ctx, boulderX, boulderY, proj.radius, proj.angle);
     }
 
+    drawFunWorld();
     for (i = 0; i < ui.particles.length; i++) {
       drawParticle(ui.particles[i]);
     }
@@ -2629,6 +2723,7 @@
   function renderOverlays() {
     if (!ctx) return;
     drawRoundOverlays();
+    if (!ui.paused) drawStamp();
     if (ui.fade) {
       var a = ui.fade.phase === 'out' ? ui.fade.t / FADE_OUT : 1 - ui.fade.t / FADE_IN;
       ctx.fillStyle = 'rgba(40, 32, 20, ' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
@@ -2738,16 +2833,15 @@
   function handleEvents(events) {
     for (var i = 0; i < events.length; i++) {
       var e = events[i];
+      funEvent(e);
       if (e.type === 'launch') {
         ui.camSettled = false;
         ui.armSwing = 1;
         ui.bandSnap = 1;
         ui.trail.length = 0;
-        playTone(180, 0.12, 'square', 0.05);
       } else if (e.type === 'hit') {
         ui.camSettled = true;
         spawnHitParticles(e.material, e.x, e.y, e.damage);
-        playMaterialSound(e.material);
       } else if (e.type === 'destroy') {
         spawnBurst(e.material, e.x, e.y);
         spawnChunks(e);
@@ -2758,20 +2852,19 @@
           addFloat('+' + e.points, e.x, e.y - 20);
           ui.shake = Math.max(ui.shake, 2.5);
         }
-        playMaterialSound(e.material);
       } else if (e.type === 'explode') {
         spawnExplosion(e.x, e.y);
         ui.shake = Math.max(ui.shake, 9);
         ui.flash = 1;
         playTone(70, 0.4, 'sawtooth', 0.09);
       } else if (e.type === 'ready') {
-        ui.reload = ui.reducedMotion ? 0 : 1;     // the next boulder drops into the catapult
-        setStatus('Ready to aim.');
+        // the next boulder drops into the catapult (unless the neighbour is still carrying it back)
+        ui.reload = ui.reducedMotion || neighbourHolding() ? 0 : 1;
+        if (!ui.neighbour) setStatus('Ready to aim.');
       } else if (e.type === 'win') {
         onWin(e);
       } else if (e.type === 'lose') {
-        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 2.6 };
-        playTone(120, 0.3, 'triangle', 0.05);
+        ui.pendingResult = { won: false, score: e.score, age: 0, delay: 2.6, reason: e.reason };
       } else if (e.type === 'reset') {
         ui.particles.length = 0;
         ui.floats.length = 0;
@@ -2804,7 +2897,608 @@
     spawnConfetti(crown ? crown.x : World.width / 2, crown ? crown.y : 200);
     setStatus('Castle taken!');
     ui.pendingResult = { won: true, score: e.score, age: 0, delay: 2.6 };   // after the pieces settle
-    playTone(660, 0.25, 'square', 0.06);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Fun pass: sound and music, feel (dust, shake, slow motion), felt guards with faces, the own
+  // goal and the angry neighbour. Everything here only reacts to the core's events and state, so
+  // the physics stays deterministic and testable on its own.
+  // ---------------------------------------------------------------------------------------------
+
+  // ----- Sound: everything is made in code with the Web Audio API, so there are no sound files.
+  var sfxBus = null, musicBus = null, noiseBuf = null;
+  function audioBuses() {
+    var ac = ensureAudio();
+    if (!ac) return null;
+    if (!sfxBus) {
+      try {
+        sfxBus = ac.createGain(); sfxBus.gain.value = 0.9; sfxBus.connect(ac.destination);
+        musicBus = ac.createGain(); musicBus.gain.value = 0.0; musicBus.connect(ac.destination);
+        noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+        var d = noiseBuf.getChannelData(0);
+        for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      } catch (e) { sfxBus = null; return null; }
+    }
+    if (ac.state === 'suspended' && typeof ac.resume === 'function') { try { ac.resume(); } catch (e) {} }
+    return ac;
+  }
+  var sfxBudget = 0;
+  function sfxAllowed() {
+    if (ui.muted) return null;
+    if (sfxBudget > 10) return null;          // never pile up dozens of sounds in one moment
+    var ac = audioBuses();
+    if (!ac || !sfxBus) return null;
+    sfxBudget += 1;
+    return ac;
+  }
+  function env(g, t, peak, attack, dur) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  }
+  // A burst of hiss through a filter: knocks, crashes, whooshes, dust.
+  function noiseHit(ac, o) {
+    try {
+      var t = ac.currentTime + (o.delay || 0);
+      var src = ac.createBufferSource(); src.buffer = noiseBuf;
+      var f = ac.createBiquadFilter(); f.type = o.type || 'bandpass';
+      f.frequency.setValueAtTime(o.freq, t);
+      if (o.to) f.frequency.exponentialRampToValueAtTime(o.to, t + o.dur);
+      f.Q.value = o.q || 1;
+      var g = ac.createGain(); env(g, t, o.gain, o.attack || 0.004, o.dur);
+      src.connect(f); f.connect(g); g.connect(o.bus || sfxBus);
+      src.start(t, Math.random() * 0.5); src.stop(t + o.dur + 0.05);
+    } catch (e) {}
+  }
+  // A pitched note that can slide: thuds, pings, voices, music.
+  function note(ac, o) {
+    try {
+      var t = ac.currentTime + (o.delay || 0);
+      var osc = ac.createOscillator(); osc.type = o.wave || 'sine';
+      osc.frequency.setValueAtTime(o.freq, t);
+      if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + (o.slide || o.dur));
+      var g = ac.createGain(); env(g, t, o.gain, o.attack || 0.005, o.dur);
+      var last = osc;
+      if (o.lowpass) {
+        var f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.lowpass;
+        if (o.wah) { f.frequency.setValueAtTime(o.lowpass * 0.4, t); f.frequency.linearRampToValueAtTime(o.lowpass, t + o.dur * 0.35); }
+        osc.connect(f); last = f;
+      }
+      if (o.vibrato) {
+        var lfo = ac.createOscillator(); lfo.frequency.value = o.vibrato;
+        var lg = ac.createGain(); lg.gain.value = o.freq * 0.03;
+        lfo.connect(lg); lg.connect(osc.frequency); lfo.start(t); lfo.stop(t + o.dur + 0.05);
+      }
+      last.connect(g); g.connect(o.bus || sfxBus);
+      osc.start(t); osc.stop(t + o.dur + 0.05);
+    } catch (e) {}
+  }
+
+  // One knock per material. strength runs from 0 (a tap) to 1 (a full-power smash).
+  function soundHit(material, strength) {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    var s = Math.max(0.15, Math.min(1, strength));
+    if (material === 'glass') {
+      noiseHit(ac, { type: 'highpass', freq: 3500, dur: 0.12 + s * 0.1, gain: 0.12 * s });
+      for (var i = 0; i < 2 + Math.round(s * 3); i++) {
+        note(ac, { freq: 2200 + Math.random() * 2600, dur: 0.08 + Math.random() * 0.12, gain: 0.05 * s, delay: i * 0.025 });
+      }
+    } else if (material === 'stone') {
+      note(ac, { freq: 95, to: 42, dur: 0.3, gain: 0.35 * s });
+      noiseHit(ac, { type: 'lowpass', freq: 500, dur: 0.22, gain: 0.25 * s });
+    } else if (material === 'guard') {
+      note(ac, { freq: 320, to: 620, slide: 0.07, dur: 0.18, gain: 0.12 * s, wave: 'triangle' });
+      note(ac, { freq: 190, to: 120, dur: 0.22, gain: 0.08 * s, wave: 'sawtooth', lowpass: 900, delay: 0.05 });
+    } else if (material === 'crown') {
+      note(ac, { freq: 1320, dur: 0.5, gain: 0.07 * s });
+      note(ac, { freq: 1980, dur: 0.4, gain: 0.04 * s, delay: 0.01 });
+    } else if (material === 'boulder' || material === 'ground') {
+      note(ac, { freq: 70, to: 38, dur: 0.22, gain: 0.3 * s });
+      noiseHit(ac, { type: 'lowpass', freq: 300, dur: 0.15, gain: 0.12 * s });
+    } else if (material === 'powder') {
+      note(ac, { freq: 130, to: 80, dur: 0.12, gain: 0.18 * s, wave: 'triangle' });
+    } else {                                   // timber
+      note(ac, { freq: 180 + Math.random() * 40, to: 90, dur: 0.14, gain: 0.22 * s, wave: 'triangle' });
+      noiseHit(ac, { freq: 1100, q: 3, dur: 0.07, gain: 0.16 * s });
+    }
+  }
+  function soundBreak(material) {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    if (material === 'glass') {
+      noiseHit(ac, { type: 'highpass', freq: 2500, dur: 0.5, gain: 0.2 });
+      for (var i = 0; i < 9; i++) note(ac, { freq: 1800 + Math.random() * 3800, dur: 0.1 + Math.random() * 0.25, gain: 0.05, delay: Math.random() * 0.25 });
+    } else if (material === 'stone') {
+      noiseHit(ac, { type: 'lowpass', freq: 900, to: 150, dur: 0.6, gain: 0.35 });
+      note(ac, { freq: 60, to: 35, dur: 0.5, gain: 0.35 });
+    } else if (material === 'guard') {
+      note(ac, { freq: 520, to: 180, dur: 0.45, gain: 0.12, wave: 'square', lowpass: 1400 });   // a squeaky "ooooh"
+      note(ac, { freq: 900, to: 1800, dur: 0.15, gain: 0.05, delay: 0.4 });                  // and a pop
+    } else if (material === 'crown') {
+      for (var j = 0; j < 4; j++) note(ac, { freq: [1047, 1319, 1568, 2093][j], dur: 0.35, gain: 0.06, delay: j * 0.07 });
+    } else {
+      noiseHit(ac, { freq: 700, q: 2, dur: 0.25, gain: 0.25 });                                  // splintering wood
+      note(ac, { freq: 140, to: 70, dur: 0.25, gain: 0.25, wave: 'triangle' });
+      noiseHit(ac, { freq: 2600, q: 6, dur: 0.06, gain: 0.08, delay: 0.05 });
+    }
+  }
+  function soundCreak() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    note(ac, { freq: 70 + Math.random() * 40, to: 120 + Math.random() * 60, dur: 0.55, gain: 0.06, wave: 'sawtooth', lowpass: 700, vibrato: 13, attack: 0.08 });
+  }
+  function soundBigCrash() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    noiseHit(ac, { type: 'lowpass', freq: 2400, to: 160, dur: 1.1, gain: 0.4, attack: 0.01 });
+    note(ac, { freq: 55, to: 30, dur: 0.9, gain: 0.4 });
+  }
+  function soundWhoosh() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    noiseHit(ac, { freq: 400, to: 1600, q: 1.5, dur: 0.35, gain: 0.18, attack: 0.05 });
+    note(ac, { freq: 120, to: 60, dur: 0.1, gain: 0.2, wave: 'triangle' });
+  }
+  function soundCheer() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    for (var i = 0; i < 6; i++) noiseHit(ac, { freq: 700 + i * 260, q: 4, dur: 1.4, gain: 0.07, attack: 0.15, delay: i * 0.04 });
+    note(ac, { freq: 1200, to: 2400, slide: 0.35, dur: 0.45, gain: 0.05, delay: 0.2 });       // a whistle
+    note(ac, { freq: 2400, to: 1500, slide: 0.3, dur: 0.35, gain: 0.04, delay: 0.62 });
+    [523, 659, 784, 1047].forEach(function (f, k) { note(ac, { freq: f, dur: 0.28, gain: 0.07, wave: 'triangle', delay: 0.05 + k * 0.11 }); });
+  }
+  function soundGroan() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    note(ac, { freq: 240, to: 150, dur: 1.1, gain: 0.08, wave: 'sawtooth', lowpass: 900, vibrato: 5, attack: 0.1 });
+    note(ac, { freq: 300, to: 185, dur: 1.0, gain: 0.05, wave: 'sawtooth', lowpass: 800, vibrato: 6, attack: 0.12, delay: 0.05 });
+  }
+  function soundTrombone() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    var notes = [233, 220, 208, 196];
+    for (var i = 0; i < 4; i++) {
+      note(ac, { freq: notes[i], dur: i < 3 ? 0.32 : 1.1, gain: 0.12, wave: 'sawtooth', lowpass: 1500, wah: true, vibrato: i === 3 ? 6 : 0, delay: i * 0.36, attack: 0.03 });
+    }
+  }
+  function soundGrumble() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    for (var i = 0; i < 7; i++) {
+      var f = 110 + Math.random() * 70;
+      note(ac, { freq: f, to: f * (0.8 + Math.random() * 0.4), dur: 0.13, gain: 0.1, wave: 'sawtooth', lowpass: 650, delay: i * 0.16, attack: 0.02 });
+    }
+  }
+  function soundBonk() {
+    var ac = sfxAllowed();
+    if (!ac) return;
+    note(ac, { freq: 600, to: 200, dur: 0.25, gain: 0.15, wave: 'square', lowpass: 1800 });
+    note(ac, { freq: 1500, to: 900, dur: 0.6, gain: 0.04, vibrato: 9, delay: 0.15 });
+  }
+
+  // ----- Music: a short cheerful loop, played by a simple sequencer that schedules a little ahead.
+  var MUSIC = {
+    bpm: 132,
+    // two-bar chords (root of the bass) and a jaunty tune, one entry per eighth note (0 = rest)
+    bass: [131, 196, 131, 196, 175, 220, 175, 220, 196, 247, 196, 247, 131, 196, 131, 165],
+    tune: [523, 0, 659, 784, 659, 0, 523, 587, 659, 0, 698, 659, 587, 0, 523, 0,
+           698, 0, 880, 784, 698, 0, 659, 587, 523, 0, 659, 587, 523, 0, 0, 0,
+           784, 0, 988, 880, 784, 0, 698, 659, 587, 0, 659, 698, 784, 0, 587, 0,
+           659, 784, 659, 523, 587, 0, 494, 0, 523, 0, 0, 392, 523, 0, 0, 0]
+  };
+  var musicState = { on: false, step: 0, next: 0, timer: null };
+  function musicWanted() {
+    return !ui.musicMuted && !ui.paused && !(doc && doc.hidden) && !!audioCtx;
+  }
+  function musicTick() {
+    var ac = audioCtx;
+    if (!ac || !musicBus) return;
+    var eighth = 60 / MUSIC.bpm / 2;
+    if (musicState.next < ac.currentTime) musicState.next = ac.currentTime + 0.05;
+    while (musicState.next < ac.currentTime + 0.25) {
+      var i = musicState.step, t = musicState.next - ac.currentTime;
+      var fq = MUSIC.tune[i % MUSIC.tune.length];
+      if (fq) note(ac, { freq: fq, dur: eighth * 1.6, gain: 0.05, wave: 'triangle', delay: t, bus: musicBus });
+      if (i % 2 === 0) {
+        var b = MUSIC.bass[Math.floor(i / 4) % MUSIC.bass.length] || 131;
+        note(ac, { freq: i % 4 === 0 ? b / 2 : b, dur: eighth * 1.2, gain: 0.08, wave: 'triangle', delay: t, bus: musicBus });
+      }
+      if (i % 2 === 1) noiseHit(ac, { type: 'highpass', freq: 7000, dur: 0.04, gain: 0.025, delay: t, bus: musicBus });
+      if (i % 4 === 2) noiseHit(ac, { type: 'bandpass', freq: 1800, q: 1, dur: 0.08, gain: 0.035, delay: t, bus: musicBus });
+      musicState.step = (i + 1) % MUSIC.tune.length;
+      musicState.next += eighth;
+    }
+  }
+  function updateMusic() {
+    var want = musicWanted();
+    if (want && !musicState.on) {
+      if (!audioBuses() || !musicBus) return;
+      musicState.on = true;
+      try {
+        musicBus.gain.cancelScheduledValues(audioCtx.currentTime);
+        musicBus.gain.setTargetAtTime(0.8, audioCtx.currentTime, 0.4);
+      } catch (e) {}
+      musicState.next = 0;
+      musicState.timer = global.setInterval(musicTick, 90);
+    } else if (!want && musicState.on) {
+      musicState.on = false;
+      if (musicState.timer) global.clearInterval(musicState.timer);
+      musicState.timer = null;
+      try { musicBus.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.08); } catch (e) {}
+    }
+  }
+  // Browsers only allow sound after a tap or key press, so the first one switches it on.
+  function unlockAudio() {
+    if (!ui.muted || !ui.musicMuted) audioBuses();
+    updateMusic();
+  }
+
+  // ----- Felt guards: who they are, how they look and what they say.
+  var GUARD_LINES = ['Uh oh.', 'Is that a boulder?', 'Mum!', 'Not again!', 'Duck!', 'Hold the roof!', 'I\u2019m on my break!'];
+  var OUCH_LINES = ['Ow!', 'Not the face!', 'Oof!', 'Me helmet!', 'Rude!', 'I quit!', 'Bonk!'];
+  var NEIGHBOUR_LINES = ['Oi! This landed in my petunias!', 'Is this YOURS?!', 'Some of us are trying to sleep!',
+    'Keep it down!', 'I\u2019m calling the council!', 'Wrong way, genius!'];
+  function pick(list, seed) { return list[Math.abs(Math.floor(seed)) % list.length]; }
+
+  function guardMood(body) {
+    var p = world.projectile;
+    var speed = Math.hypot(body.vx, body.vy);
+    if (Math.abs(body.angle) > 0.4 || speed > 90 || Math.abs(body.av) > 2) return 'panic';
+    if (world.state === 'FLYING' && p.alive && p.vx > 0 && Math.abs(p.x - body.x) < 420) return 'worried';
+    if (body.hp < body.maxHp * 0.6) return 'grumpy';
+    return 'calm';
+  }
+  function drawGuard(g, body) {
+    var hw = body.hw, hh = body.hh;
+    var seed = hashSeed(body.id) % 1000;
+    var mood = guardMood(body);
+    var t = ui.time;
+    var bob = mood === 'panic' ? Math.sin(t * 30) * 0.06 : Math.sin(t * 2.4 + seed) * 0.03;
+    g.save();
+    g.scale(1 - bob * 0.5, 1 + bob);
+    // body: a soft felt bean in a red tunic
+    g.fillStyle = '#c8553d';
+    rr(g, -hw, -hh * 0.55, hw * 2, hh * 1.55, hw * 0.7);
+    g.fill();
+    g.fillStyle = '#e9c9a6';                                  // face
+    rr(g, -hw * 0.8, -hh * 0.75, hw * 1.6, hh * 0.95, hw * 0.6);
+    g.fill();
+    g.strokeStyle = 'rgba(60, 40, 30, 0.55)';
+    g.lineWidth = 1.2;
+    if (typeof g.setLineDash === 'function') g.setLineDash([2.5, 2.5]);
+    rr(g, -hw + 2, -hh * 0.55 + 2, hw * 2 - 4, hh * 1.55 - 4, hw * 0.6);
+    g.stroke();
+    if (typeof g.setLineDash === 'function') g.setLineDash([]);
+    // helmet with a plume
+    g.fillStyle = '#a9afb8';
+    g.beginPath();
+    g.arc(0, -hh * 0.72, hw * 0.85, Math.PI, 0);
+    g.closePath();
+    g.fill();
+    g.fillStyle = '#e8c34a';
+    g.beginPath();
+    g.ellipse(0, -hh * 0.72 - hw * 0.85, 3, 7 + Math.sin(t * 6 + seed) * 1.5, 0, 0, Math.PI * 2);
+    g.fill();
+    // eyes follow the boulder
+    var p = world.projectile;
+    var dx = p.x - body.x, dy = p.y - body.y;
+    var ca = Math.cos(-body.angle), sa = Math.sin(-body.angle);
+    var lx = dx * ca - dy * sa, ly = dx * sa + dy * ca;
+    var d = Math.hypot(lx, ly) || 1;
+    var ex = lx / d * 1.8, ey = ly / d * 1.8;
+    var blink = (Math.floor(t * 10 + seed) % 37) === 0 && mood === 'calm';
+    var eyeR = mood === 'panic' ? 5 : (mood === 'worried' ? 4.4 : 3.8);
+    [-hw * 0.36, hw * 0.36].forEach(function (x0) {
+      g.fillStyle = '#fffdf6';
+      g.beginPath();
+      if (blink) g.ellipse(x0, -hh * 0.3, eyeR, 0.8, 0, 0, Math.PI * 2);
+      else g.arc(x0, -hh * 0.3, eyeR, 0, Math.PI * 2);
+      g.fill();
+      if (!blink) {
+        g.fillStyle = '#2b2118';
+        g.beginPath();
+        g.arc(x0 + ex, -hh * 0.3 + ey, mood === 'panic' ? 1.6 : 2, 0, Math.PI * 2);
+        g.fill();
+      }
+      // eyebrows say how they feel
+      g.strokeStyle = '#4a3020';
+      g.lineWidth = 1.8;
+      g.beginPath();
+      var up = mood === 'calm' ? 0 : (mood === 'grumpy' ? -2 : 3);
+      var tilt = mood === 'grumpy' ? (x0 < 0 ? -2 : 2) : (mood === 'worried' || mood === 'panic' ? (x0 < 0 ? 2 : -2) : 0);
+      g.moveTo(x0 - 4, -hh * 0.3 - eyeR - 2 - up + tilt);
+      g.lineTo(x0 + 4, -hh * 0.3 - eyeR - 2 - up - tilt);
+      g.stroke();
+    });
+    // mouth
+    g.strokeStyle = '#5a2a1a';
+    g.fillStyle = '#5a2a1a';
+    g.lineWidth = 1.8;
+    g.beginPath();
+    if (mood === 'panic') { g.ellipse(0, -hh * 0.02, 3.5, 5, 0, 0, Math.PI * 2); g.fill(); }
+    else if (mood === 'worried') { g.arc(0, -hh * 0.02, 2.4, 0, Math.PI * 2); g.fill(); }
+    else if (mood === 'grumpy') { g.arc(0, hh * 0.08, 4, Math.PI * 1.15, Math.PI * 1.85); g.stroke(); }
+    else { g.arc(0, -hh * 0.12, 4, Math.PI * 0.15, Math.PI * 0.85); g.stroke(); }
+    if (mood === 'worried' || mood === 'panic') {             // a bead of sweat
+      g.fillStyle = 'rgba(140, 200, 235, 0.9)';
+      g.beginPath();
+      g.ellipse(hw * 0.75, -hh * 0.45 + (t * 20 % 6), 1.8, 2.8, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+    if (body.hp < body.maxHp * 0.6) {                          // a sticking plaster
+      g.save();
+      g.translate(-hw * 0.45, -hh * 0.55);
+      g.rotate(-0.5);
+      g.fillStyle = '#f0d2a0';
+      g.fillRect(-6, -2, 12, 4);
+      g.restore();
+    }
+    g.restore();
+  }
+
+  // Speech bubbles drawn in the scene (guards and the neighbour).
+  var bubbles = [];
+  function say(text, x, y, who, life) {
+    for (var i = bubbles.length - 1; i >= 0; i--) if (bubbles[i].who === who) bubbles.splice(i, 1);
+    bubbles.push({ text: text, x: x, y: y, who: who, age: 0, life: life || 1.6 });
+  }
+  function drawBubble(b) {
+    var a = Math.min(1, b.age / 0.12, (b.life - b.age) / 0.25);
+    if (a <= 0) return;
+    ctx.globalAlpha = a;
+    ctx.font = 'bold 15px Georgia, serif';
+    var w = Math.min(260, ctx.measureText(b.text).width + 22);
+    var x = Math.max(8, Math.min(World.width - w - 8, b.x - w / 2)), y = b.y - 44;
+    ctx.fillStyle = '#fffaf0';
+    ctx.strokeStyle = '#4a3a28';
+    ctx.lineWidth = 2;
+    rr(ctx, x, y, w, 30, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b.x - 6, y + 29); ctx.lineTo(b.x, y + 40); ctx.lineTo(b.x + 7, y + 29);
+    ctx.fillStyle = '#fffaf0';
+    ctx.fill();
+    ctx.fillStyle = '#3d3327';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.text, x + w / 2, y + 20, w - 12);
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 1;
+  }
+
+  // ----- The angry neighbour (firing the wrong way) and the own goal.
+  function neighbourHolding() { return !!(ui.neighbour && !ui.neighbour.tossed); }
+  function funBusy() { return !!(ui.neighbour && ui.neighbour.t < 3.3); }
+  var NB = { walkIn: 1.5, toss: 2.9, leave: 3.4, end: 4.9, stand: 92 };
+  function neighbourX(n) {
+    if (n.t < NB.walkIn) return -90 + (NB.stand + 90) * (n.t / NB.walkIn);
+    if (n.t < NB.leave) return NB.stand;
+    return NB.stand - (NB.stand + 110) * ((n.t - NB.leave) / (NB.end - NB.leave));
+  }
+  function updateNeighbour(dt) {
+    var n = ui.neighbour;
+    if (!n) return;
+    n.t += dt;
+    if (!n.spoke && n.t >= NB.walkIn) {
+      n.spoke = true;
+      say(pick(NEIGHBOUR_LINES, n.seed), NB.stand + 40, 420, 'neighbour', 1.8);
+      soundGrumble();
+      ui.shake = Math.max(ui.shake, 2);
+    }
+    if (!n.tossed && n.t >= NB.toss) {
+      n.tossed = true;
+      ui.reload = ui.reducedMotion ? 0 : 1;
+      soundBonk();
+    }
+    if (n.t >= NB.end) { ui.neighbour = null; setStatus('Ready to aim.'); }
+  }
+  function drawNeighbour() {
+    var n = ui.neighbour;
+    if (!n) return;
+    var x = neighbourX(n), y = World.groundY;
+    var walking = n.t < NB.walkIn || n.t > NB.leave;
+    var step = walking ? Math.sin(n.t * 14) : 0;
+    var facing = n.t > NB.leave ? -1 : 1;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(facing, 1);
+    // slippers and legs
+    ctx.fillStyle = '#e88aa0';
+    ctx.fillRect(-14 + step * 5, -8, 14, 8);
+    ctx.fillRect(2 - step * 5, -8, 14, 8);
+    // dressing gown
+    ctx.fillStyle = '#5a8fc7';
+    ctx.beginPath();
+    ctx.moveTo(-18, -8); ctx.lineTo(18, -8); ctx.lineTo(14, -62); ctx.lineTo(-14, -62); ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#f3ead7';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-16, -34); ctx.lineTo(16, -34); ctx.stroke();       // the belt
+    // head, red with fury, with hair curlers
+    var fury = n.t > NB.walkIn && n.t < NB.leave ? 0.5 + 0.5 * Math.sin(n.t * 8) : 0.3;
+    ctx.fillStyle = 'rgb(' + Math.round(230 + fury * 20) + ',' + Math.round(170 - fury * 70) + ',' + Math.round(140 - fury * 60) + ')';
+    ctx.beginPath(); ctx.arc(0, -76, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f5b9c8';
+    [-10, 0, 10].forEach(function (cx) { ctx.beginPath(); ctx.arc(cx, -90, 4.5, 0, Math.PI * 2); ctx.fill(); });
+    ctx.strokeStyle = '#2b2118';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-9, -84); ctx.lineTo(-2, -81); ctx.moveTo(9, -84); ctx.lineTo(2, -81); ctx.stroke();  // cross eyebrows
+    ctx.fillStyle = '#2b2118';
+    ctx.beginPath(); ctx.arc(-5, -77, 1.8, 0, Math.PI * 2); ctx.arc(5, -77, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -66, 4, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();                        // scowl
+    // arms: carrying the boulder overhead, then shaking a fist
+    ctx.strokeStyle = '#5a8fc7';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    if (!n.tossed && n.t < NB.toss) {
+      ctx.beginPath(); ctx.moveTo(-10, -56); ctx.lineTo(-8, -104); ctx.moveTo(10, -56); ctx.lineTo(8, -104); ctx.stroke();
+      ctx.lineCap = 'butt';
+      ctx.restore();
+      var lift = n.t > NB.walkIn ? Math.min(1, (n.t - NB.walkIn) / (NB.toss - NB.walkIn)) : 0;
+      drawBoulder(ctx, x + lift * lift * (Sling.x - x), y - 118 + lift * (Sling.y - y + 118) - Math.sin(lift * Math.PI) * 60, 18, n.t * 2);
+      return;
+    }
+    var shake = Math.sin(n.t * 22) * 0.5;
+    ctx.beginPath(); ctx.moveTo(10, -56); ctx.lineTo(24 + shake * 6, -92 + shake * 4); ctx.stroke();
+    ctx.fillStyle = '#e8b294';
+    ctx.beginPath(); ctx.arc(24 + shake * 6, -94 + shake * 4, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-10, -56); ctx.lineTo(-16, -30); ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.restore();
+    if (n.t > NB.walkIn && n.t < NB.leave) {                     // steam from the ears
+      for (var k = 0; k < 2; k++) {
+        var ph = (n.t * 1.6 + k * 0.5) % 1;
+        ctx.globalAlpha = 0.6 * (1 - ph);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(x + (k ? 18 : -18) + (k ? ph : -ph) * 12, y - 84 - ph * 30, 4 + ph * 6, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+  function drawOwnGoalStars() {
+    var o = ui.ownGoal;
+    if (!o) return;
+    // the boulder bounces on the squashed catapult, then sits there with stars going round
+    var bx = Sling.x + Math.min(1, o.t / 0.9) * 40, by;
+    var b = Math.max(0, 1 - o.t / 1.2);
+    by = 455 - Math.abs(Math.sin(o.t * 7)) * 50 * b;
+    drawBoulder(ctx, bx, by, 18, o.t * 3 * b);
+    for (var i = 0; i < 4; i++) {
+      var a = o.t * 4 + i * Math.PI / 2;
+      var sx = bx + Math.cos(a) * 30, sy = by - 30 + Math.sin(a) * 8;
+      ctx.fillStyle = i % 2 ? '#ffd76a' : '#fff3c4';
+      ctx.beginPath();
+      for (var k = 0; k < 10; k++) {
+        var r = k % 2 ? 3 : 7, aa = k * Math.PI / 5 - Math.PI / 2;
+        ctx[k ? 'lineTo' : 'moveTo'](sx + Math.cos(aa) * r, sy + Math.sin(aa) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // How squashed the catapult is after an own goal (1 = normal).
+  function catapultSquash() {
+    var o = ui.ownGoal;
+    if (!o) return 1;
+    var u = Math.min(1, o.t / 0.35);
+    return 1 - 0.38 * u + Math.sin(Math.min(o.t, 1.2) * 18) * 0.06 * Math.max(0, 1 - o.t / 1.2);
+  }
+
+  // A big stamp across the screen: CASTLE TAKEN!, OWN GOAL!
+  function stamp(text, color) { ui.stamp = { text: text, color: color, age: 0 }; }
+  function drawStamp() {
+    var s = ui.stamp;
+    if (!s) return;
+    var u = Math.min(1, s.age / 0.25);
+    var scale = 2.2 - 1.2 * (1 - Math.pow(1 - u, 3)) + (u >= 1 ? Math.sin(s.age * 9) * 0.02 : 0);
+    var a = Math.min(1, s.age / 0.1) * Math.max(0, Math.min(1, (2.4 - s.age) / 0.4));
+    if (a <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.translate(World.width / 2, World.height * 0.36);
+    ctx.rotate(-0.08);
+    ctx.scale(scale, scale);
+    ctx.font = 'bold 54px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#3d3327';
+    ctx.strokeText(s.text, 0, 18);
+    ctx.fillStyle = s.color;
+    ctx.fillText(s.text, 0, 18);
+    ctx.restore();
+  }
+
+  // ----- Feel: what happens every frame
+  var creakCooldown = 0, crashWindow = [], slowmo = 0, worriedSaid = false;
+  function updateFun(dt) {
+    sfxBudget = Math.max(0, sfxBudget - dt * 60);
+    if (creakCooldown > 0) creakCooldown -= dt;
+    if (slowmo > 0) slowmo = Math.max(0, slowmo - dt);
+    if (ui.ownGoal) ui.ownGoal.t += dt;
+    if (ui.stamp) { ui.stamp.age += dt; if (ui.stamp.age > 2.6) ui.stamp = null; }
+    for (var i = bubbles.length - 1; i >= 0; i--) { bubbles[i].age += dt; if (bubbles[i].age > bubbles[i].life) bubbles.splice(i, 1); }
+    updateNeighbour(dt);
+    var bodies = world.bodies;
+    for (i = 0; i < bodies.length; i++) {
+      var b = bodies[i];
+      if (!b.alive || b.isProjectile) continue;
+      // creaks as blocks lean and turn, before they give way
+      if (creakCooldown <= 0 && Math.abs(b.av) > 0.35 && Math.abs(b.av) < 3.5 && Math.abs(b.angle) > 0.12 &&
+          b.material !== 'guard' && b.material !== 'crown') {
+        soundCreak();
+        creakCooldown = 0.55 + rnd() * 0.4;
+      }
+      // a guard who sees the boulder coming says something, once per shot
+      if (b.material === 'guard' && !worriedSaid && guardMood(b) === 'worried') {
+        worriedSaid = true;
+        say(pick(GUARD_LINES, hashSeed(b.id) + world.shots * 7 + world.level), b.x, b.y - b.hh, b.id, 1.4);
+      }
+    }
+    updateMusic();
+  }
+  // Slow motion for the big moments; the physics still runs in its fixed steps, just fewer per second.
+  function timeScale() { return slowmo > 0 && !ui.reducedMotion ? 0.35 : 1; }
+
+  function funEvent(e) {
+    if (e.type === 'bump') {
+      var strength = Math.min(1, (e.speed - 100) / 650);
+      var heavy = e.material === 'stone' ? 1.6 : (e.material === 'boulder' ? 1.2 : 0.7);
+      if (strength > 0.05) soundHit(e.material === 'boulder' && e.other !== 'ground' ? e.other : e.material, strength);
+      if (e.other === 'ground' || e.material === 'stone') {
+        if (!ui.reducedMotion) {
+          var n = Math.min(8, 2 + Math.floor(strength * 8));
+          for (var i = 0; i < n; i++) spawnParticle('smoke', e.x + (rnd() - 0.5) * 20, Math.min(e.y, World.groundY - 3),
+            { vx: (rnd() - 0.5) * 140, vy: -rnd() * 50 - 10, size: 4 + rnd() * 5, life: 0.5 + rnd() * 0.5 });
+        }
+        ui.shake = Math.max(ui.shake, Math.min(7, strength * 6 * heavy));
+      }
+    } else if (e.type === 'launch') {
+      worriedSaid = false;
+      soundWhoosh();
+    } else if (e.type === 'destroy') {
+      soundBreak(e.material);
+      var now = ui.time;
+      crashWindow.push(now);
+      while (crashWindow.length && now - crashWindow[0] > 0.7) crashWindow.shift();
+      if (crashWindow.length === 3) { soundBigCrash(); ui.shake = Math.max(ui.shake, 10); }
+      if (e.material === 'guard') {
+        addFloat(pick(OUCH_LINES, hashSeed(e.id) + Math.floor(now * 3)), e.x, e.y - 34, false);
+        for (var k = 0; k < 6; k++) spawnParticle('spark', e.x, e.y - 10, { vx: (rnd() - 0.5) * 260, vy: -rnd() * 260 - 60, life: 0.7 });
+        if (ui.particles.length >= 500) ui.particles.shift();
+        ui.particles.push({ kind: 'chunk', material: 'guard', x: e.x, y: e.y - e.hh, vx: (e.vx || 0) * 0.5 + (rnd() - 0.5) * 120,
+          vy: -320, w: 26, h: 12, size: 4, rot: 0, vr: (rnd() - 0.5) * 14, age: 0, life: 1.8, color: '#a9afb8', edge: '#6e737b' });
+      }
+    } else if (e.type === 'win') {
+      slowmo = 0.9;
+      stamp('CASTLE TAKEN!', '#ffd76a');
+      soundCheer();
+    } else if (e.type === 'lose') {
+      if (e.reason !== 'ownGoal') soundGroan();
+    } else if (e.type === 'ownGoal') {
+      ui.ownGoal = { t: 0 };
+      stamp('OWN GOAL!', '#e85d4a');
+      ui.shake = Math.max(ui.shake, 9);
+      soundBonk();
+      soundTrombone();
+      for (var j = 0; j < 14; j++) spawnParticle('sliver', Sling.x + (rnd() - 0.5) * 60, 470, { vx: (rnd() - 0.5) * 300, vy: -rnd() * 300 - 50 });
+      setStatus('Own goal! You hit your own catapult.');
+    } else if (e.type === 'neighbour') {
+      ui.neighbour = { t: 0, seed: hashSeed('n' + world.shots + world.level) + Math.floor(ui.time * 10), spoke: false, tossed: false };
+      setStatus('Wrong way! The neighbour is bringing it back\u2026');
+    } else if (e.type === 'reset') {
+      ui.neighbour = null;
+      ui.ownGoal = null;
+      ui.stamp = null;
+      bubbles.length = 0;
+      slowmo = 0;
+      crashWindow.length = 0;
+    }
+  }
+  function drawFunWorld() {
+    drawNeighbour();
+    drawOwnGoalStars();
+    for (var i = 0; i < bubbles.length; i++) drawBubble(bubbles[i]);
   }
 
   function frame(ts) {
@@ -2812,8 +3506,9 @@
     var dt = (ts - lastFrame) / 1000;
     lastFrame = ts;
     if (dt > 0.25) dt = 0.25;
-    if (!ui.paused && !doc.hidden) world.step(dt);
+    if (!ui.paused && !doc.hidden) world.step(dt * timeScale());
     handleEvents(world.drain());
+    updateFun(dt);
     if (world.state === 'FLYING' && world.projectile.alive) {
       var p = world.projectile;
       var last = ui.trail[ui.trail.length - 1];

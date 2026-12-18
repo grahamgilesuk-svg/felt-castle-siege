@@ -26,8 +26,8 @@ This game is **feature-complete and live**. It now serves as the design prototyp
 | `src/core.js` | DOM-free round engine built on Planck.js → `globalThis.FeltSiegeCore` |
 | `src/ui.js` | Rendering, input, HUD, audio, camera, dialogs (consumes FeltSiegeCore) |
 | `src/tail.html` | `</body></html>` |
-| `core_tests.cjs` | 32 headless physics/round checks (pure Node, no browser) |
-| `ui_tests.cjs` | 10 simulated-UI checks (DOM/canvas/rAF fakes, pure Node) |
+| `core_tests.cjs` | 35 headless physics/round checks (pure Node, no browser) |
+| `ui_tests.cjs` | 13 simulated-UI checks (DOM/canvas/rAF fakes, pure Node) |
 | `browser_tests.cjs` | 9 real-Chromium checks (needs playwright + headless Chromium) |
 | `felt_castle_siege_review_and_spec.md` | Original v2.0 spec and review findings (partially outdated — dialogs/camera evolved since) |
 | `NOISE_COMPLAINT_DESIGN.md` | Design bible for the next game (iOS/Swift) — the forward-looking document |
@@ -48,8 +48,8 @@ The single file is assembled by concatenation, and `index.html` is copied from i
 `core_tests.cjs` and `ui_tests.cjs` need only Node 18+:
 
 ```bash
-node core_tests.cjs   # 32 checks
-node ui_tests.cjs     # 10 checks
+node core_tests.cjs   # 35 checks
+node ui_tests.cjs     # 13 checks
 ```
 
 `browser_tests.cjs` needs playwright-core and a Chromium binary:
@@ -71,6 +71,10 @@ Three embedded scripts in one HTML file, identified by `id="planck-physics"`, `i
 - Fixed-step physics (1/120s) through Planck.js. Positions stay in screen pixels in the game code; the engine works in metres (`SCALE` = 30 px per metre). Each body record carries `x, y, angle, vx, vy, av, hw, hh, hp`; the engine body sits on a hidden `pb` property
 - Materials (`Materials` in core.js) set density, friction, bounce, health and toughness. Damage comes from the closing speed at each contact (read just before the engine solves it), times the other thing's weight, times the material's toughness. Blocks that fall off the ground count as knocked out
 - After a win or loss the pieces keep settling for `endSettle` (2.5 s) with no damage or scoring
+- Felt guards (`guard` material, 500 points each) sit in every level; the screen gives them faces that watch the boulder, worry, panic and speak
+- Own goal: a boulder that rises at least 60 px and comes back down on the catapult (`CatapultZone`) loses the round (`lose` event with `reason: 'ownGoal'`)
+- Wrong way: a shot fired to the left is handed back (`neighbour` event, shot refunded); the screen plays the angry neighbour and blocks firing until the boulder is back in the catapult
+- `bump` events (any contact over 110 px/s) drive knock sounds, dust and screen shake
 - Round resolution: shot ends when the boulder is gone, slow (< restSpeed 20), on timeout (12s), or all targets/crown conditions met
 - Events emitted: `launch, hit, destroy, explode, ready, win, lose, reset`
 
@@ -83,7 +87,7 @@ Three embedded scripts in one HTML file, identified by `id="planck-physics"`, `i
 
 ## Test contract strings that must not change
 
-Status `'Ready to aim.'`, result title `'Castle taken!'`, `'Round over'` status prefix after closing the dialog, save-status text containing `'unavailable'`, and the element IDs: `shot-count, score-value, best-value, status-text, save-status, angle-slider, power-slider, launch-btn, level-select, reset-btn, pause-btn, sound-btn, inspector-toggle, inspector-panel, inspector-body, inspector-components, hitbox-toggle, result-dialog, result-title, result-detail, result-next, result-replay, result-close`.
+Status `'Ready to aim.'`, result titles `'Castle taken!'` and `'Own goal!'`, `'Round over'` status prefix after closing the dialog, save-status text containing `'unavailable'`, and the element IDs: `shot-count, score-value, best-value, status-text, save-status, angle-slider, power-slider, launch-btn, level-select, reset-btn, pause-btn, sound-btn, music-btn, inspector-toggle, inspector-panel, inspector-body, inspector-components, hitbox-toggle, result-dialog, result-title, result-detail, result-next, result-replay, result-close`.
 
 ## Deployment (GitHub Pages)
 

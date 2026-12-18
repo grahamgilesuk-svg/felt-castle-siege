@@ -449,6 +449,42 @@ check('closing the result dialog offers a clear way to continue', () => {
   assert(!api.el('launch-btn').disabled, 'launch still disabled after restart');
 });
 
+check('firing the wrong way: the neighbour brings the boulder back and firing waits for him', () => {
+  const api = boot({ storage: memoryStorage() });
+  const world = api.FeltSiege.getWorld();
+  assert(world.launch({ x: 60, y: 0 }), 'wrong-way launch rejected');
+  assert(api.framesUntil(() => world.state === 'READY'), 'shot never came back');
+  assert(world.shots === 3, 'shot was not handed back: ' + world.shots);
+  api.frames(30);
+  assert(api.el('launch-btn').disabled === true, 'could fire while the neighbour was still there');
+  assert(/neighbour/i.test(api.el('status-text').textContent), 'status does not mention the neighbour');
+  api.frames(300);
+  assert(api.el('launch-btn').disabled === false, 'firing not allowed again after the neighbour left');
+  assert(api.el('status-text').textContent === 'Ready to aim.', 'status not back to ready');
+});
+
+check('own goal: the round is lost and the result says so', () => {
+  const api = boot({ storage: memoryStorage() });
+  const world = api.FeltSiege.getWorld();
+  assert(world.launch({ x: 0, y: 110 }), 'straight-up launch rejected');
+  assert(api.framesUntil(() => api.el('result-dialog').open), 'no result dialog after an own goal');
+  assert(api.el('result-title').textContent === 'Own goal!', 'title was ' + api.el('result-title').textContent);
+});
+
+check('sound and music have separate switches, both on to start, and are remembered', () => {
+  const storage = memoryStorage();
+  const api = boot({ storage });
+  assert(api.el('sound-btn').textContent === 'Sound on', 'sound did not start on');
+  assert(api.el('music-btn').textContent === 'Music on', 'music did not start on');
+  api.click('music-btn');
+  assert(api.el('music-btn').textContent === 'Music off', 'music button did not switch');
+  assert(api.el('sound-btn').textContent === 'Sound on', 'music button changed sound');
+  const saved = JSON.parse(storage.store['feltCastleProgress.v2']);
+  assert(saved.music === false && saved.muted === false, 'switches not saved: ' + JSON.stringify(saved));
+  const again = boot({ storage });
+  assert(again.el('music-btn').textContent === 'Music off', 'music choice not remembered');
+});
+
 check('flight camera follows the boulder and returns to the default view', () => {
   const api = boot({ storage: memoryStorage() });
   api.setSlider('angle-slider', '80');

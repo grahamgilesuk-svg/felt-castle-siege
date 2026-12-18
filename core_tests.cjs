@@ -138,7 +138,7 @@ for (let level = 0; level < Core.Levels.length; level++) {
   });
 }
 
-const WINNING_SHOTS = [[20, 80], [15, 80], [15, 80]];
+const WINNING_SHOTS = [[20, 80], [15, 80], [20, 80]];
 for (let level = 0; level < Core.Levels.length; level++) {
   const [a, p] = WINNING_SHOTS[level];
   check('playability: ' + Core.Levels[level].name + ' wins first shot at ' + a + 'deg/' + p + '%', () => {
@@ -182,7 +182,7 @@ check('round handling: after a win the pieces settle, then stop; score and state
 check('round handling: loss freezes simulation', () => {
   const world = freshWorld(0);
   for (let shot = 0; shot < 3; shot++) {
-    launchAim(world, 80, 20);
+    launchAim(world, 10, 20);
     advanceUntil(world, 14, () => world.state !== 'FLYING');
   }
   assert(world.state === 'LOST', 'expected LOST');
@@ -424,7 +424,8 @@ check('recovery: boulder leaving on the left resolves the shot', () => {
   assert(world.launch({ x: 60, y: 0 }), 'leftward launch rejected');
   assert(advanceUntil(world, 5, () => world.state === 'READY'),
     'shot never resolved after left exit (state ' + world.state + ')');
-  assert(world.shots === 2, 'ammunition not spent exactly once');
+  assert(world.drain().some((e) => e.type === 'neighbour'), 'no neighbour after firing the wrong way');
+  assert(world.shots === 3, 'wrong-way shot was not handed back');
 });
 
 check('recovery: twelve-second timeout returns control', () => {
@@ -436,8 +437,8 @@ check('recovery: twelve-second timeout returns control', () => {
 
 check('recovery: boulder resting on the castle resolves without the timeout', () => {
   const world = freshWorld(0);
-  assert(launchAim(world, 10, 20), 'launch rejected');
-  advance(world, 0.5);
+  assert(launchAim(world, 30, 60), 'launch rejected');
+  advance(world, 0.3);
   const p = world.projectile;
   const roof = world.bodies.find((b) => b.id === 'roof');
   assert(roof && roof.alive, 'roof missing');
@@ -445,6 +446,36 @@ check('recovery: boulder resting on the castle resolves without the timeout', ()
   advance(world, 2.5);
   assert(world.state !== 'FLYING',
     'shot still flying with boulder resting on the castle: state ' + world.state);
+});
+
+check('comedy: a boulder that comes back down on the catapult is an own goal and loses the round', () => {
+  const world = freshWorld(0);
+  assert(world.launch({ x: 0, y: 110 }), 'straight-up launch rejected');
+  assert(advanceUntil(world, 5, () => world.state !== 'FLYING'), 'shot never ended');
+  assert(world.state === 'LOST', 'expected LOST, saw ' + world.state);
+  const lose = world.drain().find((e) => e.type === 'lose');
+  assert(lose && lose.reason === 'ownGoal', 'lose reason was not own goal');
+});
+
+check('comedy: a weak lob that lands in front of the catapult is just a miss', () => {
+  const world = freshWorld(0);
+  assert(launchAim(world, 10, 20), 'launch rejected');
+  assert(advanceUntil(world, 14, () => world.state !== 'FLYING'), 'shot never ended');
+  assert(world.state === 'READY' && world.shots === 2, 'weak lob was treated as more than a miss: ' + world.state);
+});
+
+check('comedy: guards are worth more than blocks and the screen gets bumps to play sounds on', () => {
+  const world = freshWorld(0);
+  const guard = world.bodies.find((b) => b.material === 'guard');
+  assert(guard, 'level 1 has no guard');
+  world.drain();
+  assert(world.damageBody(guard.id, 999), 'guard did not go down');
+  const ko = world.drain().find((e) => e.type === 'destroy' && e.id === guard.id);
+  assert(ko && ko.points === Core.Defaults.scorePerGuard && ko.points > Core.Defaults.scorePerBlock, 'guard points wrong');
+  const w2 = freshWorld(0);
+  launchAim(w2, 20, 80);
+  advance(w2, 2);
+  assert(w2.drain().some((e) => e.type === 'bump' && e.speed > 0 && e.material), 'no bump events during a collapse');
 });
 
 check('persistence: malformed, denied, bests and legacy migration', () => {
