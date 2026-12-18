@@ -1,7 +1,7 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.1 · matches save point S-28 and kit 0.3 (commit 85732c8)
+**Date:** 18 December 2026 · Handover v1.2 · matches save point S-28 and kit 0.3 plus the first privacy part (commit fa112ee)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
