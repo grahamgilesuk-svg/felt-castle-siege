@@ -1,14 +1,14 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v2.0 · matches save point S-36 (kit 0.4: revision-record saving)
+**Date:** 18 December 2026 · Handover v2.1 · matches save point S-37 (kit 0.4.1)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
 Continue building the Feedback Kit from its specification. This is an existing build, not a fresh one: read what is there, keep what works, and carry on from the next step below. Deliver working code and passing checks, not a plan or a rewritten specification.
 
 **The one authority**
-"Feedback Kit working file S-36 (kit 0.4 revision-record saving).md", with the saving design in "Feedback Kit saving architecture assessment v1.1.md" and "Feedback Kit saving architecture amendments v1.2.md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-36, section 2 wins. Review v2.1 overstated what is built (R-028): treat its "Built" marks as unproved.
+"Feedback Kit working file S-37 (kit 0.4.1 fixes).md", with the saving design in "Feedback Kit saving architecture assessment v1.1.md" and "Feedback Kit saving architecture amendments v1.2.md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-37, section 2 wins. Review v2.1 overstated what is built (R-028): treat its "Built" marks as unproved.
 
 **Where everything is**
 - Code: GitHub repository https://github.com/grahamgilesuk-svg/felt-castle-siege, branch `feedback-kit-test`. Kit files are in `dev/feedback-kit/` (core.js, platform-claude.js, platform-browser.js, host-page.js, vendor/html2canvas). The game's own connection is `dev/felt_castle_siege_connection.js`; the ordinary test app is `dev/test-app/app.html`. `dev/README.md` explains the layout. The repository's `HANDOVER.md` covers the game itself.
@@ -28,15 +28,15 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_test_app_test.cjs       # 9 kit check
 node dev/privacy_test.cjs                             # 22 private-detail checks with made-up details
 CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 27 "Private details kept out" checks in a made-up care record app
 CHROMIUM_PATH=/path/to/chrome node dev/kit_features_test.cjs      # 18 checks: arrow, own screenshot, expected, severity, hide button, clearing, storage full
-node dev/revlog_test.cjs                              # 37 revision-record engine checks
-node dev/replacement_store_test.cjs                   # 20 replacements for ChatGPT's store checks (R-S1 to R-S20)
+node dev/revlog_test.cjs                              # 40 revision-record engine checks
+node dev/replacement_store_test.cjs                   # 21 replacements for ChatGPT's store checks (R-S1 to R-S20, with R-S6)
 CHROMIUM_PATH=/path/to/chrome node dev/replacement_screen_test.cjs # 13 replacements for ChatGPT's screen checks (R-V1 to R-V12)
 node dev/independent/run-store-with-kit-files.cjs     # ChatGPT's store file, unchanged (stops at its first check on kit 0.4: layout)
 node dev/release_check.cjs                            # run before ANY push to main: the public game must hold no part of the kit
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 240 checks pass. Never edit the files in dev/independent/ (ChatGPT's tests). Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 244 checks pass. ChatGPT's kit 0.4 test: node dev/chatgpt-0.4-without-I06.cjs (17 of 19; I05 and I09 are stated storage limits; its original file stops at I06 because the kit refuses the write I06 waits for). Never edit the files in dev/independent/ (ChatGPT's tests). Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
@@ -53,7 +53,7 @@ All 240 checks pass. Never edit the files in dev/independent/ (ChatGPT's tests).
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-ChatGPT tests kit 0.4 using "Feedback Kit 0.4 test handover.md". Then build the parts of the saving design marked "not built yet" in S-36 section 2, with their breaking tests; then rebuild priority 2 (sensitive pictures and facts). Never overwrite a stored record: every change is a new record (store-revlog.js). Every built claim needs a test that tries to break it, run against the old code too.
+ChatGPT checks kit 0.4.1 using "Feedback Kit 0.4.1 fix check handover.md". Then build the parts of the saving design marked "not built yet" in S-37 section 2, with their breaking tests; then rebuild priority 2 (sensitive pictures and facts). Never overwrite a stored record: every change is a new record (store-revlog.js). Every built claim needs a test that tries to break it, run against the old code too.
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.
 
 **Checkpoints**
