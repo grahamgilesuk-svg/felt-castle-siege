@@ -154,6 +154,7 @@
 
   // ---------- UI ----------
   var css = '#fk-btn{position:fixed;left:16px;bottom:96px;width:46px;height:46px;border-radius:50%;background:#e8508a;color:#fff;border:2px solid #fff;font:bold 20px sans-serif;z-index:99998;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}' +
+    '#fk-btn.fk-in{position:absolute;left:auto;right:12px;top:12px;bottom:auto}' +
     '#fk-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;border-radius:10px;background:#222;color:#fff;font:12px/20px sans-serif;padding:0 4px}' +
     '#fk-panel{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;font:15px/1.4 -apple-system,Segoe UI,sans-serif;color:#222}' +
     '#fk-box{background:#fffdf8;margin:12px;padding:14px;border-radius:12px;max-width:720px;width:100%}' +
@@ -417,7 +418,12 @@
 
   function show(m, s) {
     mode = m; store = s;
-    doc.body.appendChild(button);
+    var host = S.buttonHost && doc.querySelector(S.buttonHost);              // OPN-011: in a game, on the play area itself
+    if (host) {
+      if (global.getComputedStyle(host).position === 'static') host.style.position = 'relative';
+      button.className = 'fk-in';
+      host.appendChild(button);
+    } else doc.body.appendChild(button);
     hookWorld();
     updateBadge();
   }
