@@ -276,7 +276,17 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     return /second|time/i.test(r) ? 'timed out' : /permission|grant/i.test(r) ? 'no permission' : /network|connection|offline/i.test(r) ? 'no connection' :
       /full|quota/i.test(r) ? 'storage full' : /refus|reject/i.test(r) ? 'refused by the store' : /survey|covering/i.test(r) ? r : 'unknown error';
   }
-  function safeState(ev) {                                                        // PRV-021, PRV-038 to PRV-041
+  function typesSafe() {                                                          // PRV-038: number, yes or no, or one of listed words
+    var named = PRIV.safeState || {};
+    return Object.keys(named).every(function (k) {
+      var ty = named[k];
+      return ty === 'number' || ty === 'yes or no' || (ty && Array.isArray(ty.oneOf) && ty.oneOf.length > 0 && ty.oneOf.every(function (w) { return typeof w === 'string'; }));
+    });
+  }
+  function safeState(ev) {
+    try { return safeState1(ev); } catch (e) { kitError('', 'Privacy check failed on the state report'); return { status: 'withheld (privacy check failed)' }; }   // PRV-022
+  }
+  function safeState1(ev) {                                                       // PRV-021, PRV-038 to PRV-041
     if (!SENS || !ev || !ev.report || typeof ev.report !== 'object') return ev;
     var named = PRIV.safeState || {}, kept = {}, out = 0;
     Object.keys(ev.report).forEach(function (k) {
@@ -639,6 +649,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
       pictureStatus: c.result + (c.skipped && c.skipped.length ? ' (' + c.skipped.join(', ') + ')' : c.reason ? ' (' + c.reason + ')' : ''),
       pictureFlagged: false, drawn: strokes.length > 0,
       waypoint: session.waypoint, chat: session.chat, status: 'waiting', reply: '', fixedIn: '',
+      protection: SENS ? 'sensitive app' : 'ordinary app',                          // read by restore (PRV-048, PRV-074)
       history: [{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'created' }]
     };
     for (var ri = 0; ri < (session.removals || 0); ri++) note.history.push({ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'removed a private detail' }); // PRV-029, never the words
@@ -910,6 +921,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
             if (deleted) { gone++; return; }
             var n = JSON.parse(JSON.stringify(r)), f = n.pictureFile; delete n.pictureFile; delete n.pictureId;
             n.picture = f ? 'data:image/jpeg;base64,' + u8ToB64(pack.files[f]) : '';
+            if (SENS) recheck(n);                                                     // PRV-047, PRV-048, PRV-074
             n.history = (n.history || []).concat([{ date: isoLocal(new Date()), who: OWNER, field: 'note', action: 'restored from a file' }]);
             return platform.store.save(n).then(function () { added++; ids[r.id] = true; });
           });
@@ -920,6 +932,24 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
           (gone ? ' ' + gone + ' had been deleted, so weren\'t brought back.' : '');
       });
     });
+  }
+  function recheck(n) {                                                             // a note coming into a sensitive app
+    var protectedNote = n.protection === 'sensitive app', w = n.waypoint || {};
+    var surveyed = function (name) { return (PRIV.screens || []).indexOf(name) >= 0 ? name : '[hidden]'; };
+    w.screen = surveyed(w.screen);
+    w.heading = protectedNote ? surveyed(w.heading) : '[hidden]';                   // PRV-074
+    w.device = safeText(w.device || '', 'the device description');
+    w.taps = (w.taps || []).map(function (tp) { return { time: tp.time, screen: surveyed(tp.screen), control: protectedNote ? safeText(tp.control, 'a tap\'s control label') : '[hidden]' }; });
+    w.errors = (w.errors || []).map(function (er) { return { time: er.time, message: (PRIV.safeErrors || []).indexOf(er.message) >= 0 || /^Error message withheld/.test(er.message) ? er.message : 'Error message withheld' }; });
+    n.waypoint = w;
+    if (n.state) n.state = safeState(n.state);
+    if (n.game) n.game = { status: 'withheld' };                                      // PRV-067
+    if (!protectedNote && !/^own screenshot/.test(n.pictureStatus || '') && n.picture) {  // PRV-048
+      n.picture = ''; n.pictureStatus = 'withheld (restored from a copy without privacy protection)';
+    }
+    (n.chat || []).forEach(function (m) { if (m.who !== OWNER) m.text = PV.hide(m.text, S).text; });   // CHT-011
+    n.protection = 'sensitive app';
+    return n;
   }
   function pickRestoreFile(out, view) {                                             // HND-004
     var input = el('input', { type: 'file', accept: '.zip,application/zip', style: 'display:none' });
@@ -972,6 +1002,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", a
     if (SENS && (!PV || !(PRIV.screens || []).length || !(PRIV.safeAreas || []).length)) {         // PRV-004
       mode = 'hidden (privacy settings missing)'; kitError('', 'Privacy settings missing'); return;
     }
+    if (SENS && !typesSafe()) { mode = 'hidden (privacy settings unsafe)'; kitError('', 'Privacy settings unsafe: a safe state name has no allowed type'); return; } // PRV-038
     try { if (host.attach) host.attach(); } catch (e) { kitError('attach: ' + e.message); }
     tryPlatforms(0).catch(function (err) { kitError('start: ' + (err && err.message)); mode = 'hidden (could not start)'; });
   }

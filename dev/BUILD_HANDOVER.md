@@ -1,7 +1,7 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.4 · matches save point S-30 and kit 0.3 with privacy (commit 58a8a2d)
+**Date:** 18 December 2026 · Handover v1.5 · matches save point S-31 and kit 0.3 with privacy
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
@@ -30,7 +30,7 @@ CHROMIUM_PATH=/path/to/chrome node dev/kit_sensitive_test.cjs      # 22 "Private
 node dev/replay_notes.cjs "<exported notes>.zip"      # replays game notes against the game's own rules
 ```
 If no browser is installed, run `npx playwright install chromium` once; the browser checks then use Playwright's own browser when CHROMIUM_PATH isn't set. The two game checks without a browser need only Node.
-All 145 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
+All 150 checks pass. Build the public game only from `src/` as `HANDOVER.md` describes, and keep `index.html` and `felt_castle_siege.html` identical.
 
 **Keep and protect**
 - Never put the kit into `index.html` or `felt_castle_siege.html` (the public game). `dev/kit_browser_test.cjs` checks this.
@@ -47,7 +47,7 @@ All 145 checks pass. Build the public game only from `src/` as `HANDOVER.md` des
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-1. Privacy (Phase B): built; "Private details kept out" passes in a browser (`dev/kit_sensitive_test.cjs`) and its picture, warning and save steps passed on the owner's iPad in the "Care record test copy (made-up, privacy check)" Claude page. "Feedback Kit privacy review v1.0.md" in the Drive folder lists every privacy rule as built, partly built or not built. Before the kit goes into any app holding health, money or case details: make restore re-check notes in a sensitive app (PRV-047, PRV-048, PRV-074), check the state types in the settings at start (PRV-038), and try the chat and export steps once on a device (FIT-011).
+1. Privacy (Phase B): built; "Private details kept out" passes in a browser (`dev/kit_sensitive_test.cjs`) and its picture, warning and save steps passed on the owner's iPad in the "Care record test copy (made-up, privacy check)" Claude page. "Feedback Kit privacy review v1.0.md" in the Drive folder lists every privacy rule as built, partly built or not built. Restore now re-checks notes coming into a sensitive app (PRV-047, PRV-048, PRV-074) and unsafe state types stop the kit starting (PRV-038). Before the kit goes into any app holding health, money or case details, try the chat and export steps once on a device (FIT-011).
 2. Then the smaller features listed in review v1.0 item 7 (own screenshot, arrow tool, "What did you expect?", severity, hide button, clearing old notes, storage-full message, automatic release check).
 3. Then a connector for the next AI, after checking its current help (CON-013).
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.

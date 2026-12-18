@@ -41,12 +41,29 @@ const COUNT = `(() => { const c = document.querySelector('#fk-pic canvas'); if (
   ok('Without a privacy survey the kit refuses to start, with a fixed error', /privacy settings missing/.test(await p.evaluate(() => FeedbackKit.mode())) && await p.evaluate(() => FeedbackKit.errors().some(e => e.message === 'Privacy settings missing')), await p.evaluate(() => FeedbackKit.mode()));
   await p.close();
 
+  p = await open('?badtype=1'); await p.waitForTimeout(300);
+  ok('A free-text safe state type makes the kit refuse to start (PRV-038)', /privacy settings unsafe/.test(await p.evaluate(() => FeedbackKit.mode())));
+  await p.close();
+
   // 2. Control: not marked sensitive. Red shows; the password (green) is still covered (PRV-002).
   p = await open('?plain=1');
   await p.waitForSelector('#fk-btn'); await p.click('#fk-btn'); await p.waitForSelector('#fk-pic canvas'); await p.waitForTimeout(400);
   let px = await p.evaluate(COUNT);
   ok('Control (ordinary app): private red text visible, so the check can see it', px && px.red > 500, JSON.stringify(px));
   ok('Every app: the password field is covered', px && px.green === 0, JSON.stringify(px));
+  // A note made in this unprotected copy, full of made-up details, exported for the restore check below.
+  await p.fill('#fk-note', 'Made in the unprotected copy.');
+  await p.click('#fk-box > button:has-text("Save note")'); await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 6000 });
+  await p.click('#patient'); await p.click('#readings'); await p.waitForTimeout(100);
+  const plainZip = await p.evaluate(async () => {
+    const notes = await FeedbackKit.notes(); const n = notes[0];
+    n.waypoint.taps.push({ time: 'x', screen: 'Visit notes for Ann Example', control: 'Ann Example' });
+    n.waypoint.heading = 'Visit notes for Ann Example'; n.waypoint.errors.push({ time: 'x', message: 'Could not load readings for Ann Example' });
+    n.state = { status: 'supplied', report: { visits: 3, patient: 'Ann Example', nhs: '9434765919' } };
+    n.chat = [{ who: 'Claude', text: 'Ann Example is on 943 476 5919.', time: 'x' }];
+    localStorage.setItem('feedbackkit-notes-care-record-test', JSON.stringify([n]));
+    return Array.from(await FeedbackKit.exportZip());
+  });
   await p.close();
 
   // 3. Sensitive app: nothing private in the picture (PRV-014, PRV-060, PRV-059, PRV-015).
@@ -116,6 +133,17 @@ const COUNT = `(() => { const c = document.querySelector('#fk-pic canvas'); if (
   await p.click('#fk-box > button:has-text("Save note")'); await p.waitForSelector('#fk-panel', { state: 'detached', timeout: 6000 });
   const n3 = (await p.evaluate(async () => await FeedbackKit.notes())).find(n => /outside the survey/.test(n.note));
   ok('Its note: screen name and heading [hidden], picture "withheld"', n3.waypoint.screen === '[hidden]' && n3.waypoint.heading === '[hidden]' && /^withheld/.test(n3.pictureStatus), n3.waypoint.screen + ' / ' + n3.pictureStatus);
+  // 9. Restoring that unprotected note into the sensitive app checks it again (PRV-047, PRV-048, PRV-074).
+  const rs = await p.evaluate(async (bytes) => {
+    const m = await FeedbackKit.restoreZip(new Uint8Array(bytes));
+    const n = (await FeedbackKit.notes()).find(x => /unprotected copy/.test(x.note));
+    return { m, n };
+  }, plainZip);
+  const rn = rs.n || {}, rtext = JSON.stringify(Object.assign({}, rn, { note: '' })).toLowerCase();
+  ok('Restore into the sensitive app: note added', /^Restored 1 notes/.test(rs.m), rs.m);
+  ok('Restored note: picture withheld, taps and heading [hidden], state and AI answer cleaned', /^withheld \(restored from a copy without privacy protection\)/.test(rn.pictureStatus) && !rn.pictureId &&
+    rn.waypoint.taps.every(t => t.control === '[hidden]') && rn.waypoint.heading === '[hidden]' && !('patient' in rn.state.report) && rn.protection === 'sensitive app', rn.pictureStatus + ' / ' + JSON.stringify(rn.waypoint.taps.map(t => t.control)));
+  ok('Restored note: no made-up private detail anywhere', !SECRETS.some(s => rtext.includes(s)), SECRETS.filter(s => rtext.includes(s)).join(', '));
   ok('No unexpected page errors', p.errs.length === 0, p.errs.join('; '));
   await b.close(); console.log(fails + ' failure(s)'); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -46,6 +46,7 @@ window.FeedbackKitSettings = (function () {
       safeState: { visits: "number", screen: { oneOf: ["record", "visit"] } },
       safeErrors: ["Could not load the list"], privateWords: ["Ann Example"], privatePatterns: [] } };
   if (/nosurvey=1/.test(q)) s.privacy.screens = [];          // test only: privacy settings missing (PRV-004)
+  if (/badtype=1/.test(q)) s.privacy.safeState.visits = "text";   // test only: an unsafe state type (PRV-038)
   return s;
 })();
 </script>
