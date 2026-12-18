@@ -1,14 +1,14 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.6 · matches save point S-32 and kit 0.3 with privacy and the smaller features
+**Date:** 18 December 2026 · Handover v1.7 · matches save point S-33 (functional recast) and kit 0.3 (commit 502269a)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
 Continue building the Feedback Kit from its specification. This is an existing build, not a fresh one: read what is there, keep what works, and carry on from the next step below. Deliver working code and passing checks, not a plan or a rewritten specification.
 
 **The one authority**
-"Feedback Kit working file S-28 (kit 0.3 full view and enforced statuses).md" in the owner's Drive folder "Feedback Kit": https://drive.google.com/file/d/1XVZY-_wfTpkwtAdMMvNPe3YvS77T6bNd/view (361 rules). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v1.0 kit against specification.md" in the same folder lists which rules are built. Earlier save points, chats and the concept are background only. If they disagree with S-28, S-28 wins.
+"Feedback Kit working file S-33 (functional recast).md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-33, section 2 wins.
 
 **Where everything is**
 - Code: GitHub repository https://github.com/grahamgilesuk-svg/felt-castle-siege, branch `feedback-kit-test`. Kit files are in `dev/feedback-kit/` (core.js, platform-claude.js, platform-browser.js, host-page.js, vendor/html2canvas). The game's own connection is `dev/felt_castle_siege_connection.js`; the ordinary test app is `dev/test-app/app.html`. `dev/README.md` explains the layout. The repository's `HANDOVER.md` covers the game itself.
