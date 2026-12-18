@@ -3052,9 +3052,9 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
   function kitError(msg, fixed) { kitErrors.push({ time: isoLocal(new Date()), message: SENS ? (fixed || 'Unexpected kit error') : cut(msg, 200) }); if (kitErrors.length > 10) kitErrors.shift(); } // GEN-005, GEN-014
   // ---------- privacy for automatic evidence in a sensitive app (PRV-018 to PRV-023, PRV-031, PRV-062, PRV-063, PRV-071) ----------
   var hiddenCount = 0;
-  function safeText(s) {                                                          // PRV-018, PRV-022: check before shortening (PRV-023)
+  function safeText(s, field) {                                                   // PRV-018, PRV-022: check before shortening (PRV-023)
     if (!SENS) return s;
-    try { var r = PV.hide(s, S); hiddenCount += r.count; return r.text; } catch (e) { kitError('', 'Privacy check failed on text'); return 'withheld (privacy check failed)'; }
+    try { var r = PV.hide(s, S); hiddenCount += r.count; return r.text; } catch (e) { kitError('', 'Privacy check failed on ' + (field || 'a text item')); return 'withheld (privacy check failed)'; }  // PRV-037
   }
   function inSafeArea(node) {
     var areas = PRIV.safeAreas || [];
@@ -3128,7 +3128,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     if (button && button.contains(e.target)) return;
     var t = e.target, label = t.getAttribute && (t.getAttribute('aria-label') || t.id || t.textContent) || t.tagName;
     label = String(label).trim();
-    if (SENS) label = inSafeArea(t) ? safeText(label) : '[hidden]';                                     // PRV-019, PRV-018
+    if (SENS) label = inSafeArea(t) ? safeText(label, 'a tap\'s control label') : '[hidden]';                                     // PRV-019, PRV-018
     taps.push({ time: isoLocal(new Date()), screen: screenName(), control: cut(label, 50) });
     if (taps.length > 15) taps.shift();
   }, true);
@@ -3197,7 +3197,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       session.waypoint = {                                                           // CTX-001: at the press
         screen: screenName(), heading: SENS ? screenName() : cut(doc.title, 80), scroll: Math.round(global.scrollY || 0),   // PRV-019: in a sensitive app only a surveyed screen name
         screenSize: global.innerWidth + ' by ' + global.innerHeight,
-        device: cut(safeText(global.navigator.userAgent), 160),
+        device: cut(safeText(global.navigator.userAgent, 'the device description'), 160),
         touch: ('ontouchstart' in global || (global.navigator.maxTouchPoints || 0) > 0) ? 'touch screen' : 'no touch screen', // CTX-011
         mode: global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
         time: isoLocal(pressed), appVersion: S.appVersion || 'unavailable', kitVersion: KIT_VERSION,
@@ -3276,6 +3276,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       try { global.localStorage.setItem(DRAFT_KEY, noteBox.value); } catch (e) {}
       session.removals = (session.removals || 0) + 1;
       showWarnings();
+      if (session.chat.length) warn.appendChild(el('div', { class: 'fk-small' }, 'Anything already sent to ' + (platform.aiName || 'the AI') + ' can\'t be taken back.'));   // CHT-012
     }
     session.removeDetail = removeDetail;
     noteBox.addEventListener('input', function () {
@@ -3618,6 +3619,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     line('Device', (n.waypoint.device || 'unavailable') + ' · ' + (n.waypoint.touch || '') + ' · ' + (n.waypoint.screenSize || ''));
     line('Versions', 'app ' + (n.appVersion || 'unavailable') + ' · kit ' + (n.kitVersion || 'unavailable'));
     line('Picture', n.pictureStatus || 'none');
+    if (n.privacy) line('Privacy', n.privacy);                                     // PRV-032
     if (n.game) {                                                                   // LOOP-023
       line('Game package', n.game.packageStatus || 'unavailable'); line('Pause', n.game.pauseStatus || 'unavailable');
       line('Replay level', n.replayLevel || n.game.replayLevel || 'Not replayed yet');

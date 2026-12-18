@@ -87,6 +87,10 @@ const COUNT = `(() => { const c = document.querySelector('#fk-pic canvas'); if (
   ok('Privacy summary recorded on the note', /areas covered/.test(note.privacy || ''), note.privacy);
   ok('Conversation stored without the detail the owner removed', !JSON.stringify(note.chat).toLowerCase().includes('ann example'), JSON.stringify(note.chat).slice(0, 120));
 
+  // The privacy summary shows in the note's full view (PRV-032).
+  await p.click('#fk-btn'); await p.waitForSelector('#fk-panel'); await p.click('text=Saved notes'); await p.click('#fk-saved .fk-open >> nth=0');
+  ok('Full view shows the privacy summary', /Privacy: \d+ details hidden/.test(await p.textContent('#fk-note-view')));
+  await p.click('#fk-note-view button:text-is("Back to the list")'); await p.click('#fk-saved button:text-is("Back")'); await p.click('#fk-box > button:has-text("Close")');
   // 6. Save check: words with a detail and "Remove all and save" (PRV-055).
   await p.click('#fk-btn'); await p.waitForSelector('#fk-panel');
   await p.fill('#fk-note', 'Ring the daughter on 07700 900123 about it.');
