@@ -1,14 +1,14 @@
 # BUILD HANDOVER: Feedback Kit (continue in any AI)
 
 **Project:** Feedback Kit, a reusable in-app button for reporting problems and ideas to the developer AI, tested inside the web game Felt Castle Siege
-**Date:** 18 December 2026 · Handover v1.7 · matches save point S-33 (functional recast) and kit 0.3 (commit 502269a)
+**Date:** 18 December 2026 · Handover v1.8 · matches save point S-34 (ChatGPT validation R-028 and the rebuild plan)
 **Kept up to date:** the developer AI updates this file at every save point.
 
 **Task**
 Continue building the Feedback Kit from its specification. This is an existing build, not a fresh one: read what is there, keep what works, and carry on from the next step below. Deliver working code and passing checks, not a plan or a rewritten specification.
 
 **The one authority**
-"Feedback Kit working file S-33 (functional recast).md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-33, section 2 wins.
+"Feedback Kit working file S-34 (ChatGPT validation R-028 recorded, rebuild plan).md" in the owner's Drive folder "Feedback Kit" (367 rules, arranged by function in section 2). Read section 2 (the rules), section 6 (what has been tested) and section 7 (progress) before starting. "Feedback Kit review v2.1 kit 0.3 against recast specification.md" in the same folder lists which rules are built. Appendix A, earlier save points, chats and the concept are background only. If they disagree with section 2 of S-34, section 2 wins. Review v2.1 overstated what is built (R-028): treat its "Built" marks as unproved.
 
 **Where everything is**
 - Code: GitHub repository https://github.com/grahamgilesuk-svg/felt-castle-siege, branch `feedback-kit-test`. Kit files are in `dev/feedback-kit/` (core.js, platform-claude.js, platform-browser.js, host-page.js, vendor/html2canvas). The game's own connection is `dev/felt_castle_siege_connection.js`; the ordinary test app is `dev/test-app/app.html`. `dev/README.md` explains the layout. The repository's `HANDOVER.md` covers the game itself.
@@ -49,9 +49,7 @@ All 170 checks pass. Build the public game only from `src/` as `HANDOVER.md` des
 - Out of scope until the owner asks: putting the game changes live; a native iPhone game.
 
 **Next step**
-1. Privacy (Phase B): built; "Private details kept out" passes in a browser (`dev/kit_sensitive_test.cjs`) and its picture, warning and save steps passed on the owner's iPad in the "Care record test copy (made-up, privacy check)" Claude page. "Feedback Kit privacy review v1.0.md" in the Drive folder lists every privacy rule as built, partly built or not built. Restore now re-checks notes coming into a sensitive app (PRV-047, PRV-048, PRV-074) and unsafe state types stop the kit starting (PRV-038). Before the kit goes into any app holding health, money or case details, try the chat and export steps once on a device (FIT-011).
-2. Then the smaller features listed in review v1.0 item 7 (own screenshot, arrow tool, "What did you expect?", severity, hide button, clearing old notes, storage-full message, automatic release check).
-3. Then a connector for the next AI, after checking its current help (CON-013).
+Follow the rebuild plan in section 2 of S-34 ("ChatGPT's validation of kit 0.3 (R-028) and the rebuild plan"), in its order: 1 safe saving; 2 sensitive pictures and facts (show only what is approved); 3 the owner's words, chat and device storage; 4 the record and the developer AI (replies, not direct writes); 5 export and restore; then chat, smaller fixes, games, proof and connections. For every rule you call built, add a test that tries to break it (D-113). Until priorities 1 to 5 and the new privacy proof pass, use the kit only with disposable test notes and fit it to no app holding health, money or case details.
 Waiting on the owner: answers on four notes marked "fixed in development" in the Claude test copy.
 
 **Checkpoints**
