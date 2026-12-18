@@ -65,7 +65,9 @@ function check(name, ok, extra) { console.log((ok ? 'PASS ' : 'FAIL ') + name + 
   // An independent program must be able to open it (HND-003): Python's own ZIP reader.
   const listing = execFileSync('python3', ['-c', 'import zipfile,sys,json; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; n=json.loads(z.read("notes.json")); print(sorted(z.namelist())); print(len(n["notes"]), n["notes"][0]["pictureFile"], len(z.read(n["notes"][0]["pictureFile"])))', out], { encoding: 'utf8' });
   check('ZIP opens elsewhere with notes, picture and read-me', /notes\.json/.test(listing) && /read-me\.txt/.test(listing) && /pictures\/n/.test(listing), listing.trim().replace(/\n/g, ' | '));
-  const [dl1] = await Promise.all([page.waitForEvent('download'), page.click('text=Export this note')]);
+  await page.click('#fk-saved .fk-open >> nth=0');
+  check('Full view opens with the note and its history', /Test note: the boulder/.test(await page.textContent('#fk-note-view')) && /History/.test(await page.textContent('#fk-note-view')));
+  const [dl1] = await Promise.all([page.waitForEvent('download'), page.click('#fk-note-view button:text-is("Export this note")')]);
   check('Single note exported', / note n[a-z0-9]+\.zip$/.test(dl1.suggestedFilename()), dl1.suggestedFilename());
   await page.click('#fk-box > button:has-text("Close")');
 

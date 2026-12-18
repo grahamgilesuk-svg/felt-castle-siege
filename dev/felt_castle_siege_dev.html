@@ -2867,7 +2867,7 @@
 })(typeof window !== 'undefined' ? window : this);
 </script>
 <script id="feedback-kit-settings">
-window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", allowWithoutIdentityCheck: true, appVersion: "2.0.0-dev" };
+window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", allowWithoutIdentityCheck: true, developerAIName: "Claude", appVersion: "2.0.0-dev" };
 </script>
 <script id="feedback-kit-core">
 /* Feedback Kit core 0.2 (development builds only).
@@ -2885,6 +2885,29 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
   if (S.developmentFlag !== true) return;                                         // GEN-001
   var KIT_VERSION = '0.3';
   var OWNER = 'Owner';                                                            // no personal name anywhere in the kit
+  var DEV_AI = S.developerAIName || 'The developer AI';                            // CON-015, CON-014
+  // The output contract's status table (LOOP-006) and who may write which field (LOOP-010).
+  var MOVES = { 'waiting>in progress': 'dev', 'in progress>needs your decision': 'dev', 'needs your decision>in progress': 'owner',
+    'needs your decision>won\'t do': 'owner', 'in progress>fixed in development': 'dev', 'fixed in development>done': 'owner',
+    'fixed in development>waiting': 'owner', 'in progress>won\'t do': 'dev' };
+  var FIELDS = { owner: ['note', 'kind', 'severity', 'expected', 'drawn', 'pictureFlagged', 'confirmed', 'decisionAnswer', 'status', 'history'],
+    dev: ['status', 'reply', 'fixedIn', 'replyBy', 'approval', 'replayLevel', 'history'] };
+  function checkChange(old, fields, who) {                                         // LOOP-021: refused in the update itself
+    var e = null;
+    Object.keys(fields).forEach(function (k) { if (!e && FIELDS[who].indexOf(k) < 0) e = k + ' can\'t be changed by ' + (who === 'owner' ? 'the owner' : 'the developer AI'); });
+    if (!e && 'status' in fields && fields.status !== old.status && MOVES[old.status + '>' + fields.status] !== who)
+      e = 'the status can\'t go from "' + old.status + '" to "' + fields.status + '" this way';
+    if (!e && 'history' in fields) {                                                 // LOOP-024: earlier entries kept exactly
+      var h = old.history || [], nh = fields.history || [];
+      if (nh.length < h.length || JSON.stringify(nh.slice(0, h.length)) !== JSON.stringify(h)) e = 'earlier history entries can\'t be changed';
+    }
+    if (!e) return null;
+    var err = new Error(e); err.code = 'not allowed'; return err;
+  }
+  function statusLabel(n) {                                                        // LOOP-003
+    return { 'waiting': 'Waiting', 'in progress': DEV_AI + ' is working on it', 'needs your decision': 'Needs your decision',
+      'fixed in development': 'Fixed in version ' + (n.fixedIn || '(not given)') + ' – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status;
+  }
   var NOTE_LIMIT = 2000;
   var DRAFT_KEY = 'feedbackkit-draft-' + (S.appId || 'app');
   var doc = global.document;
@@ -2989,7 +3012,7 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     '#fk-box button.fk-on{background:#e8508a;color:#fff;border-color:#e8508a}' +
     '#fk-box textarea{width:100%;box-sizing:border-box;min-height:90px;font:16px sans-serif;padding:8px}' +
     '#fk-pic{position:relative;width:100%;touch-action:none}#fk-pic canvas{width:100%;display:block;border-radius:6px}' +
-    '.fk-msg{color:#a0003a;margin:6px 0}.fk-small{font-size:15px;color:#555}' +
+    '#fk-box button.fk-open{color:#222;font:15px sans-serif;padding:4px 0;min-height:44px}.fk-msg{color:#a0003a;margin:6px 0}.fk-small{font-size:15px;color:#555}' +
     '#fk-log{margin:6px 0}.fk-me,.fk-ai{padding:8px 10px;border-radius:10px;margin:6px 0;white-space:pre-wrap}.fk-me{background:#fde3ee;margin-left:15%}.fk-ai{background:#eef3ea;margin-right:15%}' +
     '#fk-chat{border-top:1px solid #ddd;margin-top:10px;padding-top:8px}#fk-chat textarea{min-height:56px}' +
     '.fk-row{display:flex;gap:10px;align-items:center;border-top:1px solid #ddd;padding:8px 0}.fk-row img{width:64px;height:36px;object-fit:cover;border-radius:4px}';
@@ -3245,32 +3268,9 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       var row = el('div', { class: 'fk-row' });
       var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
       row.appendChild(src ? el('img', { src: src, alt: '' }) : el('div', { style: 'width:64px;height:36px;background:#ccc' }));
-      row.appendChild(el('div', { style: 'flex:1' }, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + ({ 'waiting': 'Waiting', 'in progress': 'Claude is working on it', 'needs your decision': 'Needs your decision', 'fixed in development': 'Fixed in the test version – please check', 'done': 'Done', 'won\'t do': 'Won\'t do' }[n.status] || n.status) + (n.__queued ? ' · Waiting to save' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120) + (n.reply ? ' — Reply: ' + cut(n.reply, 160) : '')));
-      if (n.status === 'fixed in development' && !n.__queued) {                                     // LOOP-004, LOOP-011
-        var answer = function (yes) {
-          var now = isoLocal(new Date()), status = yes ? 'done' : 'waiting', confirmed = yes ? 'yes, fixed' : 'not fixed';
-          var fields = { status: status, confirmed: confirmed,
-            history: (n.history || []).concat([                                         // LOOP-007, LOOP-024: add only, never rewrite
-              { date: now, who: OWNER, field: 'confirmed', action: 'changed', previous: n.confirmed || '', new: confirmed },
-              { date: now, who: OWNER, field: 'status', action: 'changed', previous: n.status, new: status }]) };
-          platform.store.change(n, fields).then(function () { updateBadge(); view.remove(); showSaved(); }, function (err) {
-            if (err && err.code === 'changed elsewhere') {                              // SAV-011
-              toast('This note was changed elsewhere, so your answer wasn\'t saved. It has been reloaded; please answer again.');
-              view.remove(); showSaved();
-            } else out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
-          });
-        };
-        row.appendChild(el('button', { class: 'fk-on', onclick: function () { answer(true); } }, 'Yes, fixed'));
-        row.appendChild(el('button', { onclick: function () { answer(false); } }, 'Not fixed'));
-      }
-      row.appendChild(el('button', { onclick: function () { exportOne(n, out); } }, 'Export this note'));   // HND-002
-      row.appendChild(el('button', { onclick: function () {
-        ask(row.parentNode, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
-          if (!y) return;
-          queueDrop(n.id);                                                            // SAV-013: the queued copy too
-          (n.__queued ? (platform.store.remove(n).catch(function () {})) : platform.store.remove(n)).then(function () { updateBadge(); view.remove(); showSaved(); });
-        });
-      } }, 'Delete'));
+      var summary = el('button', { class: 'fk-open', 'data-note': n.id, style: 'flex:1;text-align:left;border:none;background:none', onclick: function () { renderNote(view, n, out); } },
+        (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n) + (n.__queued ? ' · Waiting to save' : '') + ' · ' + n.created.slice(0, 16).replace('T', ' ') + ' · ' + n.waypoint.screen + ' — ' + cut(n.note, 120)); // LOOP-013
+      row.appendChild(summary);
       view.appendChild(row);
     });
     view.appendChild(el('button', { onclick: function () { exportAll(out); } }, 'Export all notes'));
@@ -3365,6 +3365,77 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     platform.store.list().then(function (l) { return withQueued(l).map(function (n) { if (n.__queued) { delete n.__queued; n.savedToApp = 'not yet saved to the app'; } return n; }); }).then(function (notes) { saveZip(S.appName + ' notes ' + isoLocal(new Date()).slice(0, 10) + '.zip', out, notes); });
   }
   function exportOne(n, out) { saveZip(S.appName + ' note ' + n.id + '.zip', out, [n]); }
+  // ---------- full view of one note (LOOP-012, LOOP-020, LOOP-023, LOOP-005, LOOP-014) ----------
+  function act(n, fields, view, out, label) {
+    var now = isoLocal(new Date()), add = [];
+    ['confirmed', 'decisionAnswer', 'status'].forEach(function (k) {
+      if (k in fields) add.push({ date: now, who: OWNER, field: k, action: 'changed', previous: n[k] || '', new: fields[k] });  // LOOP-007
+    });
+    fields.history = (n.history || []).concat(add);                               // LOOP-024: add only, never rewrite
+    var bad = checkChange(n, fields, 'owner');
+    if (bad) { out.textContent = 'That change isn\'t allowed: ' + bad.message + '.'; return; }
+    platform.store.change(n, fields, function (fresh) { return checkChange(fresh, fields, 'owner'); }).then(function () {
+      updateBadge(); view.remove(); showSaved(label);
+    }, function (err) {
+      if (err && err.code === 'changed elsewhere') {                                // SAV-011
+        toast('This note was changed elsewhere, so your answer wasn\'t saved. It has been reloaded; please answer again.');
+        view.remove(); showSaved();
+      } else out.textContent = 'Your answer couldn\'t be saved (' + (err && (err.code || err.message)) + '). Please try again.';
+    });
+  }
+  function renderNote(view, n, out) {
+    var full = el('div', { id: 'fk-note-view' });
+    var back = function () { full.remove(); Array.prototype.forEach.call(view.children, function (c) { c.style.display = ''; }); view.appendChild(out); };
+    Array.prototype.forEach.call(view.children, function (c) { c.style.display = 'none'; });
+    full.appendChild(el('button', { onclick: back }, 'Back to the list'));
+    full.appendChild(el('h3', null, (n.kind === 'idea' ? 'New idea' : 'Problem') + ' · ' + statusLabel(n)));
+    var src = n.__queued ? (n.picture || '') : platform.store.pictureUrl(n);
+    full.appendChild(src ? el('img', { src: src, alt: 'Picture saved with the note', style: 'width:100%;border-radius:6px' }) : el('div', { style: 'background:#ddd;padding:24px;text-align:center;border-radius:6px' }, 'No picture'));
+    function line(label, value) { var d = el('div', { style: 'margin:6px 0' }); d.appendChild(el('strong', null, label + ': ')); d.appendChild(doc.createTextNode(value)); full.appendChild(d); }
+    line('Note', n.note || '(no words)');
+    if (n.expected) line('Expected', n.expected);
+    if (n.severity) line('How bad', n.severity);
+    line('Screen', n.waypoint.screen); line('Time', n.created.replace('T', ' '));
+    line('Device', (n.waypoint.device || 'unavailable') + ' · ' + (n.waypoint.touch || '') + ' · ' + (n.waypoint.screenSize || ''));
+    line('Versions', 'app ' + (n.appVersion || 'unavailable') + ' · kit ' + (n.kitVersion || 'unavailable'));
+    line('Picture', n.pictureStatus || 'none');
+    if (n.game) {                                                                   // LOOP-023
+      line('Game package', n.game.packageStatus || 'unavailable'); line('Pause', n.game.pauseStatus || 'unavailable');
+      line('Replay level', n.replayLevel || n.game.replayLevel || 'Not replayed yet');
+    }
+    line('Reply', n.reply || 'No reply yet');
+    if (n.fixedIn) line('Fixed in', n.fixedIn);
+    if (n.chat && n.chat.length) {
+      full.appendChild(el('strong', null, 'Conversation'));
+      n.chat.forEach(function (m) { full.appendChild(el('div', { class: m.who === OWNER ? 'fk-me' : 'fk-ai' }, m.who + ' (' + (m.time || '').slice(11, 16) + '): ' + m.text)); });
+    }
+    full.appendChild(el('strong', null, 'History'));
+    (n.history || []).forEach(function (h) {
+      full.appendChild(el('div', { class: 'fk-small' }, (h.date || '').replace('T', ' ').slice(0, 16) + ' · ' + h.who + ' · ' + h.field + ' ' + h.action + ('new' in h ? ': ' + (h.previous || '(empty)') + ' → ' + h.new : '')));
+    });
+    var acts = el('div', { style: 'margin-top:10px' });
+    if (!n.__queued && n.status === 'fixed in development') {                      // LOOP-004, LOOP-011
+      acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'done', confirmed: 'yes, fixed' }, view, out); } }, 'Yes, fixed'));
+      acts.appendChild(el('button', { onclick: function () { act(n, { status: 'waiting', confirmed: 'not fixed' }, view, out); } }, 'Not fixed'));
+    }
+    if (!n.__queued && n.status === 'needs your decision') {
+      if (n.approval === true) {                                                    // LOOP-005
+        acts.appendChild(el('button', { class: 'fk-on', onclick: function () { act(n, { status: 'in progress', decisionAnswer: 'go ahead' }, view, out); } }, 'Go ahead'));
+        acts.appendChild(el('button', { onclick: function () { act(n, { status: 'won\'t do', decisionAnswer: 'don\'t do it' }, view, out); } }, 'Don\'t do it'));
+      } else acts.appendChild(el('div', { class: 'fk-small' }, DEV_AI + ' needs your answer in your next chat.'));   // LOOP-014
+    }
+    acts.appendChild(el('button', { onclick: function () { exportOne(n, out); } }, 'Export this note'));   // HND-002
+    acts.appendChild(el('button', { onclick: function () {
+      ask(acts, 'Delete this note and its picture? This can\'t be undone.', 'Delete', 'Cancel').then(function (y) {   // SAV-007
+        if (!y) return;
+        queueDrop(n.id);                                                            // SAV-013: the queued copy too
+        (n.__queued ? (platform.store.remove(n).catch(function () {})) : platform.store.remove(n)).then(function () { updateBadge(); view.remove(); showSaved(); });
+      });
+    } }, 'Delete'));
+    full.appendChild(acts); full.appendChild(out);
+    view.appendChild(full); full.scrollIntoView();
+  }
+
   function exportText() {                                                           // "Copy all notes": words and facts, pictures left out
     return platform.store.list().then(function (notes) {
       var slim = notes.map(function (n) { var c = JSON.parse(JSON.stringify(n)); if (c.picture) c.picture = '(picture left out: use Export to include it)'; return c; });
@@ -3481,6 +3552,11 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
     exportText: function () { return exportText(); },
     exportZip: function () { return platform.store.list().then(buildZip); },          // for tests and the pick-up chat
     restoreZip: function (u8) { return restoreBytes(u8); },
+    checkChange: function (old, fields, who) { return checkChange(old, fields, who); },
+    change: function (id, fields) {                                                   // for tests: an owner change through the store
+      return platform.store.list().then(function (l) { var n = l.filter(function (x) { return x.id === id; })[0]; var bad = checkChange(n, fields, 'owner'); if (bad) throw bad;
+        return platform.store.change(n, fields, function (fresh) { return checkChange(fresh, fields, 'owner'); }); });
+    },
     retryNow: function () { return retryQueue(); },
     queued: function () { return queueAll().map(function (e) { return e.note.id; }); },
     errors: function () { return kitErrors.slice(); }
@@ -3587,11 +3663,12 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
           if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
         });
       },
-      change: function (note, fields) {                                         // SAV-011, SAV-025
+      change: function (note, fields, check) {                                         // SAV-011, SAV-025
         return withLease(note.id, function () {
           return ref(note.id).get().then(function (snap) {
             if (!snap.exists) throw new Error('this note has been deleted');
             var now = snap.data();
+            var bad = check && check(now); if (bad) throw bad;                       // LOOP-021
             if ((now.revision || 1) !== (note.revision || 1)) {
               var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
             }
@@ -3681,10 +3758,11 @@ window.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Sieg
       l = l.filter(function (n) { return n.id !== note.id; }); l.unshift(note);           // SAV-002: same ID, no duplicate
       return write(l) ? Promise.resolve(note) : Promise.reject(new Error('storage full'));
     },
-    change: function (note, fields) {                                              // SAV-025
+    change: function (note, fields, check) {                                              // SAV-025
       var l = list(); if (l === null) return Promise.reject(new Error('no device storage'));
       var i = l.findIndex(function (n) { return n.id === note.id; });
       if (i < 0) return Promise.reject(new Error('this note has been deleted'));
+      var bad = check && check(l[i]); if (bad) return Promise.reject(bad);              // LOOP-021
       if ((l[i].revision || 1) !== (note.revision || 1)) { var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; return Promise.reject(e); }
       for (var k in fields) l[i][k] = fields[k];
       l[i].revision = (l[i].revision || 1) + 1;

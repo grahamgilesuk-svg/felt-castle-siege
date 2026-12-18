@@ -18,7 +18,7 @@ out=dev/felt_castle_siege_dev.html
 sed 's#</title>#</title>\n<meta name="claude:search" content="A development test copy of Felt Castle Siege, a felt-textured catapult physics game, with a pink feedback button. Pressing it pauses the game, captures the scene, and lets you draw on it, write a note and talk to Claude about the moment.">#' src/head.html > "$out"
 printf '<script id="felt-siege-core">\n' >> "$out"; cat src/core.js >> "$out"
 printf '</script>\n<script id="felt-siege-ui">\n' >> "$out"; cat src/ui.js >> "$out"
-printf '</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", allowWithoutIdentityCheck: true, appVersion: "%s-dev" };\n</script>\n' "$(grep -o "VERSION = '[^']*'" src/core.js | head -1 | cut -d"'" -f2)" >> "$out"
+printf '</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Felt Castle Siege", appId: "felt-castle-siege", allowWithoutIdentityCheck: true, developerAIName: "Claude", appVersion: "%s-dev" };\n</script>\n' "$(grep -o "VERSION = '[^']*'" src/core.js | head -1 | cut -d"'" -f2)" >> "$out"
 kit "$out" dev/felt_castle_siege_connection.js
 cat src/tail.html >> "$out"
 echo "Built $out"
@@ -26,7 +26,7 @@ echo "Built $out"
 out=dev/test-app/test_app_dev.html
 sed '/<\/body>/,$d' dev/test-app/app.html > "$out"
 printf '<!-- html2canvas 1.4.1, MIT licence: see dev/feedback-kit/vendor/html2canvas-LICENSE.txt -->\n<script id="html2canvas">\n' >> "$out"; cat $K/vendor/html2canvas.min.js >> "$out"
-printf '\n</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", appId: "reading-list-test", allowWithoutIdentityCheck: true, appVersion: "1.0-dev" };\n</script>\n' >> "$out"
+printf '\n</script>\n<script id="feedback-kit-settings">\nwindow.FeedbackKitSettings = { developmentFlag: true, appName: "Reading list", appId: "reading-list-test", allowWithoutIdentityCheck: true, developerAIName: "Claude", appVersion: "1.0-dev" };\n</script>\n' >> "$out"
 kit "$out" $K/host-page.js
 printf '</body>\n</html>\n' >> "$out"
 echo "Built $out"

@@ -94,11 +94,12 @@
           if (note.pictureId && assets) return assets.delete(note.pictureId).catch(function () {});
         });
       },
-      change: function (note, fields) {                                         // SAV-011, SAV-025
+      change: function (note, fields, check) {                                         // SAV-011, SAV-025
         return withLease(note.id, function () {
           return ref(note.id).get().then(function (snap) {
             if (!snap.exists) throw new Error('this note has been deleted');
             var now = snap.data();
+            var bad = check && check(now); if (bad) throw bad;                       // LOOP-021
             if ((now.revision || 1) !== (note.revision || 1)) {
               var e = new Error('this note was changed elsewhere, so your change wasn\'t saved'); e.code = 'changed elsewhere'; throw e;
             }
